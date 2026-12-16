@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "openskydive"
+description = "Point at a control and tell an agent what you want."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "OpenSkydive"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+openskydive-bridge.workspace = true
+openskydive-core.workspace = true
+openskydive-engine.workspace = true
+openskydive-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = ["macos-private-api"] }
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+openskydive-platform-macos = { path = "../../crates/platform-macos" }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWindow", "NSResponder"] }
+
+[target.'cfg(windows)'.dependencies]
+openskydive-platform-windows = { path = "../../crates/platform-windows" }

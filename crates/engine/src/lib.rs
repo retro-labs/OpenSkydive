@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The use cases of the desktop app, independent of the operating system and the window toolkit.
+//!
+//! One task owns all state and handles one message at a time. Work that takes time runs
+//! beside it and reports back tagged with the request, target or generation it belongs to,
+//! so a result that arrives after a stop or a replacement changes nothing.
+
+#![forbid(unsafe_code)]
+
+mod workspace;
+
+use std::sync::Arc;
+
+use openskydive_core::{DesktopAction, DesktopIntent, Failure};
+use openskydive_platform::{BoxFuture, Platform, Point};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, oneshot};
+
+use workspace::{Msg, Workspace};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Client {
+    Demo,
+    Live,
+    Dsh,
+    Trae,
+    Qoder,
+    Workbuddy,
+}
+
+impl Client {
+    /// The name used on the wire and as the client part of a session binding.
+    pub fn id(self) -> &'static str {
+        match self {
+            Client::Demo => "demo",
+            Client::Live => "live",
+            Client::Dsh => "dsh",
+            Client::Trae => "trae",
+            Client::Qoder => "qoder",
+            Client::Workbuddy => "workbuddy",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Client::Demo => "本地演示",
+            Client::Live => "DeepSeek Harness · 原会话",
+            Client::Dsh => "DeepSeek Harness · ACP",
+            Client::Trae => "TRAE · ACP",
+            Client::Qoder => "Qoder · ACP",
+            Client::Workbuddy => "WorkBuddy · 本地助理",
+        }
+    }
+}
+
+/// How to reach an agent. Each client takes only what it needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Access {
+    Demo,
+    Live {
+        host: String,
+        #[serde(rename = "sessionId")]
+        session_id: String,
+    },
+    Dsh {
+        cwd: String,
+    },
+    Trae {
+        cwd: String,
+    },
+    Qoder {
+        cwd: String,
+    },
+    Workbuddy {
+        token: String,
+    },
+}
+
+impl Access {
+    pub fn client(&self) -> Client {
+        match self {
+            Access::Demo => Client::Demo,
+            Access::Live { .. } => Client::Live,
+            Access::Dsh { .. } => Client::Dsh,
+            Access::Trae { .. } => Client::Trae,
+            Access::Qoder { .. } => Client::Qoder,
+            Access::Workbuddy { .. } => Client::Workbuddy,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostSession {
+    pub host: String,
+    pub session_id: String,
+    pub title: String,
+    pub running: bool,
+}
+
+/// A conversation the connector holds open. `key` names it in later calls.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Connection {
+    pub session_id: String,
+    pub key: String,
+    pub images: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Revision {
+    Steer,
+    Queue,
+}
+
+/// The connectors that talk to agent clients. Every call is bound to one connection key, so
+/// a reply can never be attributed to another conversation.
+pub trait Connector: Send + Sync {
+    fn sessions(&self) -> BoxFuture<'static, Result<Vec<HostSession>, Failure>>;
+    fn connect(&self, access: &Access) -> BoxFuture<'static, Result<Connection, Failure>>;
+    fn disconnect(&self) -> BoxFuture<'static, Result<(), Failure>>;
+    /// Resolves with the final text reply. `image` is JPEG.
+    fn send(&self, key: &str, text: &str, image: Option<&[u8]>) -> BoxFuture<'static, Result<String, Failure>>;
+    /// Resolves with the host's receipt, if it sent one.
+    fn revise(&self, key: &str, mode: Revision, text: &str) -> BoxFuture<'static, Result<Option<String>, Failure>>;
+    /// Asks the host to cancel. Local state is already stopped when this is called.
+    fn stop(&self, key: &str) -> BoxFuture<'static, Result<Option<String>, Failure>>;
+    /// Opens the local channel that MCP processes use to reach [`Engine::tool`].
+    fn share(&self) -> BoxFuture<'static, Result<(), Failure>>;
+    /// The MCP client configuration for this installation, when Node.js is available.
+    fn mcp_config(&self) -> Option<String>;
+    fn shutdown(&self);
+}
+
+/// A desktop tool call from one local MCP process, identified by `channel`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ToolCall {
+    pub tool: String,
+    pub channel: String,
+    pub target: Option<String>,
+    pub action: Option<String>,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub label: Option<String>,
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolReply {
+    pub text: String,
+    /// JPEG bytes.
+    pub image: Option<Arc<[u8]>>,
+}
+
+/// The window side. Calls arrive from the engine task and must not block.
+pub trait Shell: Send + Sync {
+    fn render(&self, view: &View);
+    /// Brings the window forward because something needs the user's decision.
+    fn reveal(&self);
+    fn annotate(&self, point: Point, label: &str);
+    fn clear_annotation(&self);
+    /// Hands back text the engine took but could not deliver.
+    fn restore_draft(&self, text: &str);
+    fn copy(&self, text: &str);
+}
+
+/// How the shell names the global shortcuts in status text.
+#[derive(Clone, Debug)]
+pub struct Keys {
+    pub pick: String,
+    pub voice: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "camelCase")]
+pub enum Command {
+    Stop,
+    Pick,
+    SchedulePick,
+    ClearTarget,
+    /// Shows the annotation of the current target again.
+    Annotate,
+    ToggleVoice,
+    Locale(String),
+    Capture(bool),
+    IncludeTarget(bool),
+    WithImage(bool),
+    ToggleShare,
+    AllowInput(bool),
+    /// Previews one input action on the current target for review.
+    Propose {
+        action: DesktopAction,
+        text: Option<String>,
+    },
+    /// Executes the pending action once, if it still is the one that was shown.
+    Confirm(DesktopIntent),
+    Reject,
+    CheckAccessibility,
+    CopyMcpConfig,
+    Notice(String),
+    /// Stops everything and closes the connectors before the process exits.
+    Shutdown,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum Phase {
+    Idle,
+    Running { text: Arc<str> },
+    Completed { reply: Arc<str> },
+    Stopped,
+    Failed { error: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetView {
+    pub id: String,
+    pub description: String,
+    pub words: String,
+    /// The JPEG itself comes from [`Engine::image`].
+    pub has_image: bool,
+}
+
+/// Everything a window needs to draw. Rendered again whenever it changes.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct View {
+    pub client: Client,
+    pub title: &'static str,
+    pub session_id: String,
+    pub phase: Phase,
+    pub status: String,
+    pub busy: bool,
+    pub connecting: bool,
+    pub listening: bool,
+    /// The transcript of the current dictation. The window appends it to its draft.
+    pub dictation: String,
+    pub locale: String,
+    pub capture_enabled: bool,
+    pub target: Option<TargetView>,
+    pub sampling: bool,
+    pub include_target: bool,
+    pub with_image: bool,
+    pub sharing: bool,
+    pub allows_input: bool,
+    pub pending: Option<DesktopIntent>,
+}
+
+#[derive(Clone)]
+pub struct Engine {
+    tx: mpsc::UnboundedSender<Msg>,
+    connector: Arc<dyn Connector>,
+}
+
+const CLOSED: &str = "应用正在退出";
+
+impl Engine {
+    /// Starts the engine task on the current Tokio runtime. It ends when every handle is dropped.
+    pub fn start(platform: Platform, connector: Arc<dyn Connector>, shell: Arc<dyn Shell>, keys: Keys) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let workspace = Workspace::new(platform, connector.clone(), shell, keys, tx.downgrade());
+        tokio::spawn(workspace.run(rx));
+        Self { tx, connector }
+    }
+
+    pub fn command(&self, command: Command) {
+        let _ = self.tx.send(Msg::Command(command));
+    }
+
+    /// Whether the engine took the text. The window then clears its draft.
+    pub async fn submit(&self, text: String) -> bool {
+        self.ask(|done| Msg::Submit { text, done }).await.unwrap_or(false)
+    }
+
+    /// Steers or queues behind the running request. Whether the engine took the text.
+    pub async fn revise(&self, mode: Revision, text: String) -> bool {
+        self.ask(|done| Msg::Revise { mode, text, done }).await.unwrap_or(false)
+    }
+
+    pub async fn connect(&self, access: Access) -> Result<(), Failure> {
+        self.ask(|done| Msg::Connect { access, done })
+            .await
+            .unwrap_or_else(|| Err(CLOSED.into()))
+    }
+
+    pub async fn sessions(&self) -> Result<Vec<HostSession>, Failure> {
+        self.connector.sessions().await
+    }
+
+    pub async fn tool(&self, call: ToolCall) -> Result<ToolReply, Failure> {
+        self.ask(|done| Msg::Tool { call, done })
+            .await
+            .unwrap_or_else(|| Err(CLOSED.into()))
+    }
+
+    pub async fn view(&self) -> Option<View> {
+        self.ask(Msg::View).await
+    }
+
+    /// JPEG of the current target's region, when one was captured.
+    pub async fn image(&self) -> Option<Arc<[u8]>> {
+        self.ask(Msg::Image).await.flatten()
+    }
+
+    async fn ask<T>(&self, message: impl FnOnce(oneshot::Sender<T>) -> Msg) -> Option<T> {
+        let (done, answer) = oneshot::channel();
+        self.tx.send(message(done)).ok()?;
+        answer.await.ok()
+    }
+}

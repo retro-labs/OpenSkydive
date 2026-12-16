@@ -17,15 +17,38 @@ jobs:
   macos:
     name: Validate macOS app
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Show toolchain
         run: |
-          xcodebuild -version
-          swift --version
+          cargo --version
           node --version
+      - name: Install the Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
       - name: Lint, test and build the app
         run: make check
+
+  windows:
+    name: Validate Windows build and connectors
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show toolchain
+        run: |
+          cargo --version
+          node --version
+      - name: Lint the Windows build
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test the core and engine
+        run: cargo test --workspace
+      - name: Test the connectors
+        run: node --test Tests/Integration/*.test.mjs

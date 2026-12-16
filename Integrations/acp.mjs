@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { isAbsolute } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { invocation, terminate } from './process.mjs'
 
 export const profiles = {
   dsh: ['dsh', '--profile', 'acp'], trae: ['traecli', 'acp', 'serve'], qoder: ['qoder', '--acp']
@@ -13,8 +14,9 @@ export class ACP {
   constructor(command, cwd) {
     if (!isAbsolute(cwd)) throw Error('请选择本地工作目录')
     this.cwd = cwd
-    const [exe, ...args] = command
-    this.child = spawn(exe, args, { cwd, stdio: ['pipe','pipe','ignore'] })
+    const [exe, ...rest] = command
+    const [file, args, shell] = invocation(exe, rest)
+    this.child = spawn(file, args, { cwd, stdio: ['pipe','pipe','ignore'], windowsHide: true, ...shell })
     this.child.once('error', e => this.close(Error(`无法启动 ${exe} (${e.code})`)))
     this.child.stdin.on('error', () => this.close())
     this.child.once('exit', () => this.close())
@@ -103,9 +105,6 @@ export class ACP {
     for (const job of this.pending.values()) { clearTimeout(job.timer); job.reject(error) }
     this.pending.clear()
     this.child.stdin.end()
-    if (this.child.exitCode == null && this.child.pid) {
-      this.child.kill('SIGTERM')
-      setTimeout(() => { if (this.child.exitCode == null && !this.child.signalCode) this.child.kill('SIGKILL') },1500).unref()
-    }
+    terminate(this.child)
   }
 }

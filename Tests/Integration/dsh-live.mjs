@@ -53,9 +53,9 @@ try {
   await waitFor(async () => (await list()).every(s => !s.running))
   await sleep(1400)
   assert.ok(!log.includes('must-not-run') && !log.includes(`USER ${b.sessionId}`))
-  const check = spawn('swift', ['test','--filter','isolatedDesktop'],{cwd:root,
-    env:{...process.env,OPENSKYDIVE_DIR:resolve('ipc'),OPENSKYDIVE_SWIFT_FIXTURE:'1'},stdio:'inherit'})
-  assert.equal((await once(check,'close'))[0],0)
+  const engine = spawn('cargo', ['test','-p','openskydive-bridge','--test','live','--','--ignored'],{cwd:root,
+    env:{...process.env,OPENSKYDIVE_DIR:resolve('ipc')},stdio:'inherit'})
+  assert.equal((await once(engine,'close'))[0],0)
   assert.ok(log.includes('native-roundtrip') && !log.includes(`USER ${b.sessionId}`))
   console.log('PASS: DSH two live sessions, isolated reply, steer accepted, cancel, queue cleanup', receipt)
 } catch (e) {

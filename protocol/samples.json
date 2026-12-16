@@ -1,0 +1,128 @@
+{
+  "intent": [
+    { "valid": true, "value": { "target": "one", "action": "click" } },
+    { "valid": true, "value": { "target": "one", "action": "highlight", "x": 0.4, "y": 0.9 } },
+    { "valid": true, "value": { "target": "one", "action": "highlight", "label": "排序入口" } },
+    { "valid": true, "value": { "target": "one", "action": "type", "text": "华东区" } },
+    { "valid": true, "value": { "target": "one", "action": "scrollDown" } },
+    { "valid": false, "value": { "target": "one", "action": "highlight", "x": 0.2 } },
+    { "valid": false, "value": { "target": "one", "action": "highlight", "y": 0.2 } },
+    { "valid": false, "value": { "target": "one", "action": "highlight", "x": 1.2, "y": 0.8 } },
+    { "valid": false, "value": { "target": "one", "action": "click", "x": 0.5, "y": 0.5 } },
+    { "valid": false, "value": { "target": "one", "action": "type", "text": "" } },
+    { "valid": false, "value": { "target": "one", "action": "type" } },
+    { "valid": false, "value": { "target": "", "action": "click" } },
+    { "valid": false, "value": { "target": "one", "action": "drag" } },
+    { "valid": false, "value": { "action": "click" } },
+    {
+      "valid": false,
+      "value": {
+        "target": "one",
+        "action": "highlight",
+        "label": "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一"
+      }
+    }
+  ],
+  "bridgeRequest": [
+    { "valid": true, "value": { "id": "1", "method": "sessions" } },
+    { "valid": true, "value": { "id": "2", "method": "desktop" } },
+    { "valid": true, "value": { "id": "3", "method": "disconnect" } },
+    {
+      "valid": true,
+      "value": { "id": "4", "method": "connect", "kind": "live", "host": "dsh-0123456789ab", "sessionId": "s-1" }
+    },
+    { "valid": true, "value": { "id": "5", "method": "connect", "kind": "trae", "cwd": "/work/app" } },
+    { "valid": true, "value": { "id": "6", "method": "connect", "kind": "workbuddy", "token": "sample" } },
+    {
+      "valid": true,
+      "value": { "id": "6f1c1e6e-8f8a-4b7e-9c55-0d6f3c1f2a10", "method": "send", "binding": "b", "text": "按成交额排序" }
+    },
+    {
+      "valid": true,
+      "value": {
+        "id": "6f1c1e6e-8f8a-4b7e-9c55-0d6f3c1f2a11",
+        "method": "send",
+        "binding": "b",
+        "text": "看这里",
+        "image": "QQ=="
+      }
+    },
+    { "valid": true, "value": { "id": "7", "method": "steer", "binding": "b", "text": "只看华东区" } },
+    { "valid": true, "value": { "id": "8", "method": "queue", "binding": "b", "text": "然后导出" } },
+    { "valid": true, "value": { "id": "9", "method": "stop", "binding": "b" } },
+    { "valid": true, "value": { "id": "e1", "method": "answer", "text": "已显示标注" } },
+    { "valid": true, "value": { "id": "e2", "method": "answer", "text": "目标 t", "image": "QQ==" } },
+    { "valid": true, "value": { "id": "e3", "method": "answer", "error": "目标或共享通道已失效" } },
+    { "valid": false, "value": { "id": "10", "method": "send", "binding": "b", "text": "非 UUID 请求" } },
+    { "valid": false, "value": { "id": "11", "method": "connect", "kind": "demo" } },
+    { "valid": false, "value": { "id": "12", "method": "steer", "binding": "b" } },
+    { "valid": false, "value": { "method": "sessions" } }
+  ],
+  "bridgeResponse": [
+    { "valid": true, "value": { "id": "1", "sessions": [] } },
+    {
+      "valid": true,
+      "value": {
+        "id": "1",
+        "sessions": [{ "host": "dsh-0123456789ab", "sessionId": "s-1", "title": "app", "running": true }]
+      }
+    },
+    { "valid": true, "value": { "id": "2", "host": "desktop-0123456789ab" } },
+    { "valid": true, "value": { "id": "3" } },
+    { "valid": true, "value": { "id": "4", "sessionId": "s-1", "images": false, "binding": "b" } },
+    { "valid": true, "value": { "id": "5", "text": "已收到" } },
+    { "valid": true, "value": { "id": "9", "error": "会话绑定已失效" } },
+    { "valid": true, "value": { "error": "Unexpected token" } },
+    { "valid": false, "value": { "id": "4", "sessionId": "s-1", "binding": "b" } },
+    { "valid": false, "value": { "id": "1", "sessions": [{ "host": "dsh-0123456789ab" }] } }
+  ],
+  "bridgeEvent": [
+    { "valid": true, "value": { "event": "desktop", "id": "e1", "tool": "openskydive_context", "channel": "c" } },
+    {
+      "valid": true,
+      "value": {
+        "event": "desktop",
+        "id": "e2",
+        "tool": "openskydive_highlight",
+        "channel": "c",
+        "target": "t",
+        "x": 0.25,
+        "y": 0.6,
+        "label": "这里"
+      }
+    },
+    {
+      "valid": true,
+      "value": {
+        "event": "desktop",
+        "id": "e3",
+        "tool": "openskydive_propose",
+        "channel": "c",
+        "target": "t",
+        "action": "type",
+        "text": "华东区"
+      }
+    },
+    { "valid": false, "value": { "event": "desktop", "id": "e4", "tool": "ping", "channel": "c" } },
+    { "valid": false, "value": { "event": "desktop", "id": "e5", "tool": "openskydive_context" } }
+  ],
+  "localDescriptor": [
+    { "valid": true, "value": { "token": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff" } },
+    { "valid": false, "value": { "token": "short" } }
+  ],
+  "localRequest": [
+    {
+      "valid": true,
+      "value": {
+        "token": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+        "message": { "tool": "ping" }
+      }
+    },
+    { "valid": false, "value": { "message": { "tool": "ping" } } }
+  ],
+  "localResponse": [
+    { "valid": true, "value": { "value": { "ok": true } } },
+    { "valid": true, "value": { "error": "Unauthorized" } },
+    { "valid": false, "value": { "ok": true } }
+  ]
+}

@@ -1,0 +1,141 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <title>OpenSkydive</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="main.js"></script>
+  </head>
+  <body>
+    <main id="app">
+      <header>
+        <div class="identity">
+          <strong id="client"></strong>
+          <span id="session" class="caption"></span>
+        </div>
+        <button id="open-connect">连接 Agent</button>
+        <details id="settings" class="menu">
+          <summary aria-label="语音、桌面权限和 MCP 设置">设置</summary>
+          <div class="menu-body">
+            <label>听写语言
+              <select id="locale">
+                <option value="zh-CN">普通话</option>
+                <option value="en-US">English</option>
+              </select>
+            </label>
+            <label><input type="checkbox" id="capture" /> 局部截图和文字识别</label>
+            <button id="check-accessibility">检查辅助功能权限</button>
+            <button id="copy-mcp">复制 MCP 配置</button>
+          </div>
+        </details>
+      </header>
+
+      <section id="pick-bar" class="row">
+        <div class="grow">
+          <div class="medium">指向一个控件，按 <kbd data-key="pick"></kbd> 取点</div>
+          <div id="pick-hint" class="caption"></div>
+        </div>
+        <button id="schedule-pick">3 秒后取点</button>
+      </section>
+
+      <section id="target" hidden>
+        <div class="row">
+          <span id="target-description" class="medium grow ellipsis"></span>
+          <span id="sampling" class="spinner" hidden></span>
+          <button id="annotate">标注</button>
+          <button id="clear-target">清除</button>
+        </div>
+        <details id="preview" hidden>
+          <summary>预览截图与识别结果</summary>
+          <div class="row top">
+            <img id="preview-image" alt="指针周围的截图" />
+            <pre id="preview-words" class="caption"></pre>
+          </div>
+        </details>
+        <div class="row wrap">
+          <label><input type="checkbox" id="include-target" /> 附带目标描述</label>
+          <label id="with-image-label"><input type="checkbox" id="with-image" /> 含截图</label>
+          <span class="grow"></span>
+          <button id="share"></button>
+          <label><input type="checkbox" id="allow-input" /> 单步操作</label>
+        </div>
+        <div id="manual" class="row" hidden>
+          <select id="manual-action" aria-label="动作">
+            <option value="click">点击控件</option>
+            <option value="type">插入文字</option>
+            <option value="scrollUp">向上滚动</option>
+            <option value="scrollDown">向下滚动</option>
+          </select>
+          <input id="manual-text" class="grow" placeholder="插入的文字" hidden />
+          <span id="manual-hint" class="caption grow">只操作本次取点的控件</span>
+          <button id="preview-step">预览一步</button>
+        </div>
+      </section>
+
+      <section id="phase" class="box"></section>
+
+      <section id="review" class="row" hidden>
+        <strong id="review-action"></strong>
+        <pre id="review-text" class="grow"></pre>
+        <button id="reject">拒绝</button>
+        <button id="confirm" class="warning">确认执行一次</button>
+      </section>
+
+      <form id="composer" class="row">
+        <button type="button" id="voice"></button>
+        <input id="draft" class="grow" autocomplete="off" />
+        <button type="button" id="queue" hidden>排队</button>
+        <button type="submit" id="send" class="primary"></button>
+        <button type="button" id="stop" class="danger">停止</button>
+      </form>
+
+      <footer class="row caption">
+        <span id="status" class="grow"></span>
+        <span><kbd data-key="stop"></kbd> 停止</span>
+      </footer>
+    </main>
+
+    <dialog id="connect">
+      <form id="connect-form" method="dialog">
+        <h2>连接 Agent</h2>
+        <label>连接方式
+          <select id="kind">
+            <option value="demo">本地演示</option>
+            <option value="live" selected>DeepSeek Harness · 原会话</option>
+            <option value="dsh">DeepSeek Harness · ACP</option>
+            <option value="trae">TRAE · ACP</option>
+            <option value="qoder">Qoder · ACP</option>
+            <option value="workbuddy">WorkBuddy · 本地助理</option>
+          </select>
+        </label>
+        <div data-kind="demo">本地回显，不调用模型。</div>
+        <div data-kind="live">
+          <p>在 DSH 宿主中启用 OpenSkydive 插件，打开目标会话并刷新。</p>
+          <div class="row">
+            <select id="live-session" class="grow" aria-label="活动会话"></select>
+            <button type="button" id="refresh">刷新</button>
+          </div>
+        </div>
+        <div data-kind="workbuddy">
+          <p>通过 WorkBuddy OpenAPI 发送至本地助理渠道。令牌仅在本次连接中使用，停止只结束本地等待。</p>
+          <input id="token" type="password" placeholder="WorkBuddy access token" autocomplete="off" />
+        </div>
+        <div data-kind="acp">
+          <p>通过本机命令行创建独立 ACP 会话。请先在终端登录对应客户端，并选择本次任务的工作目录。</p>
+          <div class="row">
+            <span id="folder" class="grow ellipsis"></span>
+            <button type="button" id="choose-folder">选择目录…</button>
+          </div>
+        </div>
+        <p id="connect-message" class="caption"></p>
+        <div class="row">
+          <span id="connecting" class="spinner" hidden></span>
+          <span class="grow"></span>
+          <button type="button" id="cancel-connect">取消</button>
+          <button type="submit" id="do-connect" class="primary">连接</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

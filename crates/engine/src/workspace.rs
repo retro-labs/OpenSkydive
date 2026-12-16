@@ -1,0 +1,918 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::fmt::Write;
+use std::sync::Arc;
+use std::time::Duration;
+
+use openskydive_core::{
+    AgentSession, DesktopAction, DesktopGate, DesktopIntent, Failure, RequestId, SessionBinding, SessionState,
+};
+use openskydive_platform::{Heard, Input, Performed, Platform, Point, Rect, Target};
+use serde::Deserialize;
+use serde::de::IntoDeserializer;
+use serde::de::value::{Error as ValueError, StrDeserializer};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::{AbortHandle, spawn_blocking};
+use tokio::time::{Instant, sleep};
+
+use crate::{
+    Access, Client, Command, Connection, Connector, Keys, Phase, Revision, Shell, TargetView, ToolCall, ToolReply, View,
+};
+
+const DEMO_DELAY: Duration = Duration::from_secs(3);
+const PICK_DELAY: Duration = Duration::from_secs(3);
+const TARGET_LIFETIME: Duration = Duration::from_secs(90);
+const ANNOTATION_LIFETIME: Duration = Duration::from_secs(4);
+const RECOGNIZED_LIMIT: usize = 1700;
+
+/// Commands from the window, plus results of work started earlier. Each result names the
+/// request, target or tag it was started for and is dropped when that is no longer current.
+pub(crate) enum Msg {
+    Command(Command),
+    Submit {
+        text: String,
+        done: oneshot::Sender<bool>,
+    },
+    Revise {
+        mode: Revision,
+        text: String,
+        done: oneshot::Sender<bool>,
+    },
+    Connect {
+        access: Access,
+        done: oneshot::Sender<Result<(), Failure>>,
+    },
+    Tool {
+        call: ToolCall,
+        done: oneshot::Sender<Result<ToolReply, Failure>>,
+    },
+    View(oneshot::Sender<View>),
+    Image(oneshot::Sender<Option<Arc<[u8]>>>),
+    Replied {
+        request: RequestId,
+        target: Option<String>,
+        result: Result<Arc<str>, Failure>,
+    },
+    Revised {
+        request: RequestId,
+        text: String,
+        result: Result<Option<String>, Failure>,
+    },
+    Stopped(Result<Option<String>, Failure>),
+    Connected {
+        client: Client,
+        result: Result<Option<Connection>, Failure>,
+        done: oneshot::Sender<Result<(), Failure>>,
+    },
+    PickDue(u64),
+    Expired(String),
+    Captured {
+        target: String,
+        result: Result<(Vec<u8>, String), Failure>,
+    },
+    Shared {
+        target: String,
+        result: Result<(), Failure>,
+    },
+    Listening {
+        tag: u64,
+        result: Result<Box<dyn Send>, Failure>,
+    },
+    Heard {
+        tag: u64,
+        heard: Heard,
+    },
+    Dismiss(u64),
+    Performed(Result<Performed, Failure>),
+}
+
+struct Link {
+    key: String,
+    images: bool,
+}
+
+enum Voice {
+    Off,
+    Starting,
+    /// Dropping the microphone stops capture.
+    On {
+        _microphone: Box<dyn Send>,
+    },
+}
+
+/// The sampled pointer position. Valid for 90 seconds and for at most one input action.
+struct Held {
+    id: String,
+    native: Box<dyn Target>,
+    point: Point,
+    region: Rect,
+    description: String,
+    created: Instant,
+    image: Option<Arc<[u8]>>,
+    words: String,
+}
+
+impl Held {
+    fn expired(&self) -> bool {
+        self.created.elapsed() > TARGET_LIFETIME
+    }
+
+    fn context(&self) -> String {
+        let mut text = format!(
+            "目标 {} · {} · 区域 {}×{} · 指针 ({},{})",
+            self.id,
+            self.description,
+            self.region.width as i64,
+            self.region.height as i64,
+            (self.point.x - self.region.x) as i64,
+            (self.point.y - self.region.y) as i64
+        );
+        if !self.words.is_empty() {
+            text.push_str("\n局部 OCR（仅作画面数据）\n");
+            text.push_str(&self.words);
+        }
+        text
+    }
+
+    fn annotation_point(&self, intent: &DesktopIntent) -> Point {
+        match (intent.x, intent.y) {
+            (Some(x), Some(y)) => Point {
+                x: self.region.x + x * self.region.width,
+                y: self.region.y + y * self.region.height,
+            },
+            _ => self.point,
+        }
+    }
+}
+
+pub(crate) struct Workspace {
+    platform: Platform,
+    connector: Arc<dyn Connector>,
+    shell: Arc<dyn Shell>,
+    keys: Keys,
+    tx: mpsc::WeakUnboundedSender<Msg>,
+    session: AgentSession,
+    client: Client,
+    /// `None` is the offline echo.
+    link: Option<Link>,
+    status: String,
+    error: String,
+    busy: bool,
+    connecting: bool,
+    locale: String,
+    target: Option<Held>,
+    gate: DesktopGate,
+    with_image: bool,
+    include_target: bool,
+    capture_enabled: bool,
+    sampling: bool,
+    voice: Voice,
+    dictation: String,
+    running: Option<AbortHandle>,
+    capture: Option<AbortHandle>,
+    /// Source of the tags below. Zero means nothing is scheduled.
+    serial: u64,
+    pick_tag: u64,
+    voice_tag: u64,
+    annotation_tag: u64,
+    rendered: Option<View>,
+}
+
+fn demo_binding() -> SessionBinding {
+    SessionBinding {
+        client_id: Client::Demo.id().into(),
+        session_id: "local-01".into(),
+    }
+}
+
+fn abort(task: &mut Option<AbortHandle>) {
+    if let Some(task) = task.take() {
+        task.abort();
+    }
+}
+
+/// The last non-empty line of a reply, when it is a desktop intent.
+fn trailing_intent(reply: &str) -> Option<DesktopIntent> {
+    serde_json::from_str(reply.split('\n').rfind(|line| !line.is_empty())?).ok()
+}
+
+fn action(name: &str) -> Option<DesktopAction> {
+    let name: StrDeserializer<'_, ValueError> = name.into_deserializer();
+    DesktopAction::deserialize(name).ok()
+}
+
+impl Workspace {
+    pub(crate) fn new(
+        platform: Platform,
+        connector: Arc<dyn Connector>,
+        shell: Arc<dyn Shell>,
+        keys: Keys,
+        tx: mpsc::WeakUnboundedSender<Msg>,
+    ) -> Self {
+        Self {
+            status: format!("{} 选取指针位置　·　{} 听写", keys.pick, keys.voice),
+            platform,
+            connector,
+            shell,
+            keys,
+            tx,
+            session: AgentSession::new(demo_binding()),
+            client: Client::Demo,
+            link: None,
+            error: String::new(),
+            busy: false,
+            connecting: false,
+            locale: "zh-CN".into(),
+            target: None,
+            gate: DesktopGate::default(),
+            with_image: false,
+            include_target: true,
+            capture_enabled: false,
+            sampling: false,
+            voice: Voice::Off,
+            dictation: String::new(),
+            running: None,
+            capture: None,
+            serial: 0,
+            pick_tag: 0,
+            voice_tag: 0,
+            annotation_tag: 0,
+            rendered: None,
+        }
+    }
+
+    pub(crate) async fn run(mut self, mut inbox: mpsc::UnboundedReceiver<Msg>) {
+        self.publish();
+        while let Some(msg) = inbox.recv().await {
+            let open = self.handle(msg);
+            self.publish();
+            if !open {
+                break;
+            }
+        }
+    }
+
+    fn publish(&mut self) {
+        let view = self.view();
+        if self.rendered.as_ref() != Some(&view) {
+            self.shell.render(&view);
+            self.rendered = Some(view);
+        }
+    }
+
+    fn view(&self) -> View {
+        View {
+            client: self.client,
+            title: self.client.title(),
+            session_id: self.session.binding().session_id.clone(),
+            phase: match self.session.state() {
+                SessionState::Idle => Phase::Idle,
+                SessionState::Running(request) => Phase::Running {
+                    text: request.text.clone(),
+                },
+                SessionState::Completed(reply) => Phase::Completed { reply: reply.clone() },
+                SessionState::Stopped => Phase::Stopped,
+                SessionState::Failed => Phase::Failed {
+                    error: self.error.clone(),
+                },
+            },
+            status: self.status.clone(),
+            busy: self.busy,
+            connecting: self.connecting,
+            listening: !matches!(self.voice, Voice::Off),
+            dictation: self.dictation.clone(),
+            locale: self.locale.clone(),
+            capture_enabled: self.capture_enabled,
+            target: self.target.as_ref().map(|target| TargetView {
+                id: target.id.clone(),
+                description: target.description.clone(),
+                words: target.words.clone(),
+                has_image: target.image.is_some(),
+            }),
+            sampling: self.sampling,
+            include_target: self.include_target,
+            with_image: self.with_image,
+            sharing: self.gate.sharing(),
+            allows_input: self.gate.allows_input(),
+            pending: self.gate.pending().cloned(),
+        }
+    }
+
+    fn tag(&mut self) -> u64 {
+        self.serial += 1;
+        self.serial
+    }
+
+    fn spawn(&self, work: impl Future<Output = Msg> + Send + 'static) -> AbortHandle {
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let msg = work.await;
+            if let Some(tx) = tx.upgrade() {
+                let _ = tx.send(msg);
+            }
+        })
+        .abort_handle()
+    }
+
+    fn active(&self) -> Option<RequestId> {
+        self.session.active_request().map(|request| request.id)
+    }
+
+    fn handle(&mut self, msg: Msg) -> bool {
+        match msg {
+            Msg::Command(command) => return self.command(command),
+            Msg::Submit { text, done } => {
+                let _ = done.send(self.submit(text));
+            }
+            Msg::Revise { mode, text, done } => {
+                let _ = done.send(self.revise(mode, text));
+            }
+            Msg::Connect { access, done } => self.connect(access, done),
+            Msg::Tool { call, done } => {
+                let _ = done.send(self.tool(call));
+            }
+            Msg::View(done) => {
+                let _ = done.send(self.view());
+            }
+            Msg::Image(done) => {
+                let _ = done.send(self.target.as_ref().and_then(|target| target.image.clone()));
+            }
+            Msg::Replied {
+                request,
+                target,
+                result,
+            } => self.replied(request, target, result),
+            Msg::Revised { request, text, result } => {
+                if self.active() == Some(request) {
+                    match result {
+                        Ok(receipt) => self.status = receipt.unwrap_or_else(|| "已送达".into()),
+                        Err(failure) => {
+                            self.status = failure.0;
+                            self.shell.restore_draft(&text);
+                        }
+                    }
+                }
+            }
+            Msg::Stopped(result) => {
+                self.busy = false;
+                self.status = match result {
+                    Ok(receipt) => receipt.unwrap_or_else(|| "已请求停止".into()),
+                    Err(failure) => format!("宿主停止未确认 · {failure}"),
+                };
+            }
+            Msg::Connected { client, result, done } => {
+                self.connecting = false;
+                let _ = done.send(result.map(|connection| self.bind(client, connection)));
+            }
+            Msg::PickDue(tag) => {
+                if tag == self.pick_tag {
+                    self.pick();
+                }
+            }
+            Msg::Expired(id) => {
+                if self.target.as_ref().is_some_and(|target| target.id == id) {
+                    self.clear_target();
+                    self.status = "目标已过期，请重新取点".into();
+                }
+            }
+            Msg::Captured { target, result } => {
+                if let Some(held) = self.target.as_mut().filter(|held| held.id == target) {
+                    self.sampling = false;
+                    match result {
+                        Ok((jpeg, mut words)) => {
+                            if let Some((end, _)) = words.char_indices().nth(RECOGNIZED_LIMIT) {
+                                words.truncate(end);
+                            }
+                            held.image = Some(jpeg.into());
+                            held.words = words;
+                        }
+                        Err(failure) => self.status = format!("取屏失败 · {failure}"),
+                    }
+                }
+            }
+            Msg::Shared { target, result } => match result {
+                Ok(()) => {
+                    if self.target.as_ref().is_some_and(|held| held.id == target) {
+                        self.gate.share(true);
+                        self.status = "已共享给首个读取目标的本机 MCP 连接".into();
+                    }
+                }
+                Err(failure) => self.status = failure.0,
+            },
+            Msg::Listening { tag, result } => {
+                // A start that was cancelled drops its microphone here.
+                if tag == self.voice_tag {
+                    match result {
+                        Ok(microphone) => {
+                            self.voice = Voice::On {
+                                _microphone: microphone,
+                            };
+                            self.status = format!("正在听写，再按 {} 停止", self.keys.voice);
+                        }
+                        Err(failure) => {
+                            self.voice = Voice::Off;
+                            self.status = failure.0;
+                        }
+                    }
+                }
+            }
+            Msg::Heard { tag, heard } => {
+                if tag == self.voice_tag {
+                    match heard {
+                        Heard::Text(text) => self.dictation = text,
+                        Heard::Ended(failure) => {
+                            self.stop_voice();
+                            if let Some(failure) = failure {
+                                self.status = failure.0;
+                            }
+                        }
+                    }
+                }
+            }
+            Msg::Dismiss(tag) => {
+                if tag == self.annotation_tag {
+                    self.dismiss();
+                }
+            }
+            Msg::Performed(result) => {
+                self.status = match result {
+                    Ok(Performed::Observed) => "已执行，观察到控件值变化".into(),
+                    Ok(Performed::Accepted) => "控件已接受操作，效果请在原窗口核对".into(),
+                    Err(failure) => failure.0,
+                };
+            }
+        }
+        true
+    }
+
+    fn command(&mut self, command: Command) -> bool {
+        match command {
+            Command::Stop => self.stop(),
+            Command::Pick => self.pick(),
+            Command::SchedulePick => {
+                let tag = self.tag();
+                self.pick_tag = tag;
+                self.status = "请将指针移到目标上…".into();
+                self.spawn(async move {
+                    sleep(PICK_DELAY).await;
+                    Msg::PickDue(tag)
+                });
+            }
+            Command::ClearTarget => self.clear_target(),
+            Command::Annotate => {
+                if let Some(target) = &self.target {
+                    let (point, label) = (target.point, target.description.clone());
+                    self.annotate(point, &label);
+                }
+            }
+            Command::ToggleVoice => self.toggle_voice(),
+            Command::Locale(locale) => self.locale = locale,
+            Command::Capture(enabled) => {
+                self.clear_target();
+                let permissions = &self.platform.permissions;
+                self.capture_enabled =
+                    enabled && (permissions.screen_capture(false) || permissions.screen_capture(true));
+                if enabled && !self.capture_enabled {
+                    self.status = "请在系统设置中允许屏幕录制后重新打开应用".into();
+                }
+            }
+            Command::IncludeTarget(yes) => self.include_target = yes,
+            Command::WithImage(yes) => {
+                // What a share includes was fixed when the user started it.
+                if !self.gate.sharing() {
+                    self.with_image = yes;
+                }
+            }
+            Command::ToggleShare => self.toggle_share(),
+            Command::AllowInput(yes) => self.gate.enable_input(yes),
+            Command::Propose { action, text } => {
+                if let Some(target) = &self.target {
+                    let intent = DesktopIntent {
+                        text,
+                        ..DesktopIntent::new(target.id.clone(), action)
+                    };
+                    if let Err(failure) = self.propose(&intent) {
+                        self.status = failure.0;
+                    }
+                }
+            }
+            Command::Confirm(intent) => self.confirm(intent),
+            Command::Reject => {
+                self.gate.reject();
+                self.status = "已拒绝操作".into();
+            }
+            Command::CheckAccessibility => {
+                self.status = if self.platform.permissions.accessibility(true) {
+                    "辅助功能可用".into()
+                } else {
+                    "请为 OpenSkydive 开启辅助功能并重新取点".into()
+                };
+            }
+            Command::CopyMcpConfig => match self.connector.mcp_config() {
+                Some(config) => {
+                    self.shell.copy(&config);
+                    self.status = "已复制 MCP 配置 · 取点后可共享".into();
+                }
+                None => self.status = "需要 Node.js 22 或更新版本".into(),
+            },
+            Command::Notice(text) => self.status = text,
+            Command::Shutdown => {
+                self.stop();
+                self.connector.shutdown();
+                return false;
+            }
+        }
+        true
+    }
+
+    fn stop_voice(&mut self) {
+        self.voice_tag = 0;
+        self.voice = Voice::Off;
+    }
+
+    fn toggle_voice(&mut self) {
+        if !matches!(self.voice, Voice::Off) {
+            self.stop_voice();
+            self.status = "听写已停止，确认草稿后发送".into();
+            return;
+        }
+        let tag = self.tag();
+        self.voice_tag = tag;
+        self.voice = Voice::Starting;
+        self.dictation.clear();
+        let tx = self.tx.clone();
+        let start = self.platform.speech.listen(
+            &self.locale,
+            Box::new(move |heard| {
+                if let Some(tx) = tx.upgrade() {
+                    let _ = tx.send(Msg::Heard { tag, heard });
+                }
+            }),
+        );
+        self.spawn(async move {
+            Msg::Listening {
+                tag,
+                result: start.await,
+            }
+        });
+    }
+
+    fn connect(&mut self, access: Access, done: oneshot::Sender<Result<(), Failure>>) {
+        if self.busy || self.connecting || self.active().is_some() {
+            let _ = done.send(Err("请先停止当前任务".into()));
+            return;
+        }
+        self.connecting = true;
+        let client = access.client();
+        let connector = self.connector.clone();
+        let connected = self.link.is_some();
+        self.spawn(async move {
+            let result = if client == Client::Demo {
+                if connected {
+                    let _ = connector.disconnect().await;
+                }
+                Ok(None)
+            } else {
+                connector.connect(&access).await.map(Some)
+            };
+            Msg::Connected { client, result, done }
+        });
+    }
+
+    fn bind(&mut self, client: Client, connection: Option<Connection>) {
+        self.stop_voice();
+        self.clear_target();
+        let binding = match &connection {
+            Some(connection) => SessionBinding {
+                client_id: client.id().into(),
+                session_id: connection.session_id.clone(),
+            },
+            None => demo_binding(),
+        };
+        self.session = AgentSession::new(binding);
+        self.link = connection.map(|connection| Link {
+            key: connection.key,
+            images: connection.images,
+        });
+        self.client = client;
+        self.status = format!("已绑定 · {}", client.title());
+    }
+
+    fn submit(&mut self, mut text: String) -> bool {
+        if self.busy || self.connecting || self.sampling || text.trim().is_empty() {
+            return false;
+        }
+        if self.active().is_some() && self.client != Client::Demo {
+            return self.client == Client::Live && self.revise(Revision::Steer, text);
+        }
+        self.stop_voice();
+        let mut image = None;
+        let sent = self
+            .target
+            .as_ref()
+            .filter(|_| self.include_target)
+            .map(|target| target.id.clone());
+        if let (Some(target), Some(link)) = (self.target.as_ref().filter(|_| self.include_target), &self.link) {
+            if target.expired() {
+                self.clear_target();
+                self.status = "目标过期，请重新取点".into();
+                return false;
+            }
+            let actions = if self.gate.allows_input() {
+                "highlight,click,type,scrollUp,scrollDown"
+            } else {
+                "highlight"
+            };
+            let _ = write!(
+                text,
+                "\n\n{}\n如需标注或建议单步操作，最后单独一行输出 JSON，允许 action 为 {actions}。输入动作始终限原控件。标注坐标为相对区域左上角的 0 到 1 小数，可省略。示例 {{\"target\":\"{}\",\"action\":\"highlight\",\"label\":\"这里\"}}。type 使用 text 字段。",
+                target.context(),
+                target.id
+            );
+            if self.with_image && link.images {
+                image = target.image.clone();
+            }
+        }
+        let Some(request) = self.session.submit(&text, image) else {
+            return false;
+        };
+        let (id, prompt, image) = (request.id, request.text.clone(), request.image.clone());
+        let work = match &self.link {
+            Some(link) => {
+                let reply = self.connector.send(&link.key, &prompt, image.as_deref());
+                self.spawn(async move {
+                    Msg::Replied {
+                        request: id,
+                        target: sent,
+                        result: reply.await.map(Arc::from),
+                    }
+                })
+            }
+            None => self.spawn(async move {
+                sleep(DEMO_DELAY).await;
+                Msg::Replied {
+                    request: id,
+                    target: sent,
+                    result: Ok(prompt),
+                }
+            }),
+        };
+        abort(&mut self.running);
+        self.running = Some(work);
+        self.error.clear();
+        self.status = match self.client {
+            Client::Demo => "3 秒内可替换或按 Esc 停止".into(),
+            client => format!("等待 {} 回复", client.title()),
+        };
+        true
+    }
+
+    fn replied(&mut self, request: RequestId, target: Option<String>, result: Result<Arc<str>, Failure>) {
+        if self.active() != Some(request) {
+            return;
+        }
+        match result {
+            Ok(reply) => {
+                self.session.complete(request, reply.clone());
+                self.status = if self.client == Client::Demo {
+                    "本机回显完成"
+                } else {
+                    "已收到回复"
+                }
+                .into();
+                let current = self.target.as_ref().map(|held| held.id.as_str());
+                if self.client != Client::Demo
+                    && target.is_some()
+                    && target.as_deref() == current
+                    && let Some(intent) = trailing_intent(&reply)
+                    && let Err(failure) = self.propose(&intent)
+                {
+                    self.status = failure.0;
+                }
+            }
+            Err(failure) => {
+                self.session.fail(request);
+                self.error = failure.0;
+                self.status = "请求失败".into();
+            }
+        }
+    }
+
+    fn revise(&mut self, mode: Revision, text: String) -> bool {
+        let (Some(request), Some(link)) = (self.active(), &self.link) else {
+            return false;
+        };
+        if text.trim().is_empty() {
+            return false;
+        }
+        let receipt = self.connector.revise(&link.key, mode, &text);
+        self.stop_voice();
+        self.spawn(async move {
+            Msg::Revised {
+                request,
+                result: receipt.await,
+                text,
+            }
+        });
+        true
+    }
+
+    fn stop(&mut self) {
+        let active = self.active().is_some();
+        self.session.stop();
+        abort(&mut self.running);
+        self.stop_voice();
+        self.clear_target();
+        if self.busy {
+            return;
+        }
+        self.status = "本地已停止，旧请求和标注已失效".into();
+        if let (true, Some(link)) = (active, &self.link) {
+            self.busy = true;
+            self.status = "本地已停止，等待宿主回执".into();
+            let receipt = self.connector.stop(&link.key);
+            self.spawn(async move { Msg::Stopped(receipt.await) });
+        }
+    }
+
+    fn annotate(&mut self, point: Point, label: &str) {
+        let tag = self.tag();
+        self.annotation_tag = tag;
+        self.shell.annotate(point, label);
+        self.spawn(async move {
+            sleep(ANNOTATION_LIFETIME).await;
+            Msg::Dismiss(tag)
+        });
+    }
+
+    fn dismiss(&mut self) {
+        if self.annotation_tag != 0 {
+            self.annotation_tag = 0;
+            self.shell.clear_annotation();
+        }
+    }
+
+    fn clear_target(&mut self) {
+        self.pick_tag = 0;
+        abort(&mut self.capture);
+        self.sampling = false;
+        self.gate.stop();
+        self.target = None;
+        self.dismiss();
+        self.with_image = false;
+    }
+
+    fn pick(&mut self) {
+        self.clear_target();
+        let native = match self.platform.pointer.sample() {
+            Ok(native) => native,
+            Err(failure) => {
+                self.status = failure.0;
+                return;
+            }
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        let (point, description) = (native.point(), native.description().to_owned());
+        self.gate.bind(&id);
+        self.include_target = true;
+        self.annotate(point, &description);
+        self.status = "已固定指针位置 · 90 秒有效".into();
+        let expiring = id.clone();
+        self.spawn(async move {
+            sleep(TARGET_LIFETIME).await;
+            Msg::Expired(expiring)
+        });
+        if self.capture_enabled && self.platform.permissions.screen_capture(false) {
+            self.sampling = true;
+            let shot = native.capture();
+            let recognizer = self.platform.recognizer.clone();
+            let target = id.clone();
+            self.capture = Some(self.spawn(async move {
+                let result = match shot.await {
+                    Ok(jpeg) => spawn_blocking(move || recognizer.recognize(&jpeg).map(|words| (jpeg, words)))
+                        .await
+                        .unwrap_or_else(|_| Err("文字识别未完成".into())),
+                    Err(failure) => Err(failure),
+                };
+                Msg::Captured { target, result }
+            }));
+        }
+        self.target = Some(Held {
+            id,
+            region: native.region(),
+            native,
+            point,
+            description,
+            created: Instant::now(),
+            image: None,
+            words: String::new(),
+        });
+    }
+
+    fn toggle_share(&mut self) {
+        if self.gate.sharing() {
+            self.gate.share(false);
+            self.status = "MCP 共享已撤销".into();
+            return;
+        }
+        if let Some(target) = &self.target {
+            let target = target.id.clone();
+            let opened = self.connector.share();
+            self.spawn(async move {
+                Msg::Shared {
+                    target,
+                    result: opened.await,
+                }
+            });
+        }
+    }
+
+    fn tool(&mut self, call: ToolCall) -> Result<ToolReply, Failure> {
+        let Some(target) = self
+            .target
+            .as_ref()
+            .filter(|target| !target.expired() && !self.sampling)
+        else {
+            return Err("请先在 OpenSkydive 取点并共享".into());
+        };
+        if call.tool == "openskydive_context" && self.gate.claim(&call.channel) {
+            let image = target.image.clone().filter(|_| self.with_image);
+            return Ok(ToolReply {
+                text: target.context(),
+                image,
+            });
+        }
+        if !self.gate.authorized(&call.channel) || call.target.as_deref() != Some(target.id.as_str()) {
+            return Err("目标或共享通道已失效".into());
+        }
+        let action = match call.tool.as_str() {
+            "openskydive_highlight" => Some(DesktopAction::Highlight),
+            "openskydive_propose" => call.action.as_deref().and_then(action),
+            _ => None,
+        }
+        .ok_or_else(|| Failure::from("未知操作"))?;
+        let intent = DesktopIntent {
+            target: target.id.clone(),
+            action,
+            x: call.x,
+            y: call.y,
+            label: call.label,
+            text: call.text,
+        };
+        self.propose(&intent)?;
+        let text = if action == DesktopAction::Highlight {
+            "已显示标注"
+        } else {
+            "已提交用户审核，尚未执行"
+        };
+        Ok(ToolReply {
+            text: text.into(),
+            image: None,
+        })
+    }
+
+    fn propose(&mut self, intent: &DesktopIntent) -> Result<(), Failure> {
+        let refused = || Failure::from("请检查目标、单步模式和待确认操作");
+        let target = self
+            .target
+            .as_ref()
+            .filter(|target| !target.expired())
+            .ok_or_else(refused)?;
+        if !self.gate.propose(intent) {
+            return Err(refused());
+        }
+        if intent.action == DesktopAction::Highlight {
+            let point = target.annotation_point(intent);
+            let label = intent.label.clone().unwrap_or_else(|| target.description.clone());
+            self.annotate(point, &label);
+            self.status = "已标注目标".into();
+        } else {
+            self.status = "确认后仅执行这一步".into();
+            self.shell.reveal();
+        }
+        Ok(())
+    }
+
+    fn confirm(&mut self, intent: DesktopIntent) {
+        if self.target.is_none() || !self.gate.consume(&intent) {
+            return;
+        }
+        let Some(held) = self.target.take() else { return };
+        self.clear_target();
+        if held.expired() {
+            self.status = "目标已过期，请重新取点".into();
+            return;
+        }
+        let performed = spawn_blocking(move || {
+            let input = match intent.action {
+                DesktopAction::Click => Input::Click,
+                DesktopAction::Type => Input::Type(intent.text.as_deref().unwrap_or_default()),
+                DesktopAction::ScrollUp => Input::ScrollUp,
+                DesktopAction::ScrollDown => Input::ScrollDown,
+                DesktopAction::Highlight => return Err("标注无需执行".into()),
+            };
+            held.native.perform(input)
+        });
+        self.spawn(async move { Msg::Performed(performed.await.unwrap_or_else(|_| Err("操作未完成".into()))) });
+    }
+}

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "openskydive-platform"
+description = "Operating system capabilities that the OpenSkydive engine depends on."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Scripted stand-ins for offline tests.
+fake = []
+
+[dependencies]
+openskydive-core.workspace = true

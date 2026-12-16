@@ -2,17 +2,22 @@
 
 [简体中文](README.md) · **English** · [Integrations](docs/integrations.md) · [Architecture](docs/architecture.md) · [Verification](docs/verification.md)
 
-Point at a control on your Mac, type or dictate a request, and ask your agent to mark the screen or suggest a single action. Review each click, text insertion or scroll before it runs. OpenSkydive can attach to an existing DeepSeek Harness host conversation, start a separate ACP session or serve desktop tools to MCP clients.
+Point at a control on macOS or Windows, type or dictate a request, and ask your agent to mark the screen or suggest a single action. Review each click, text insertion or scroll before it runs. OpenSkydive can attach to an existing DeepSeek Harness host conversation, start a separate ACP session or serve desktop tools to MCP clients.
 
-**0.2.1 development build.** The default local echo needs no account. Screen capture, MCP sharing and desktop input start disabled. The UI is in Simplified Chinese.
+**0.3.0 development build.** The default local echo needs no account. Screen capture, MCP sharing and desktop input start disabled. The UI is in Simplified Chinese.
+
+**The Windows build has not run on a real machine yet.** It type-checks for the Windows target. Targeting, actions, capture and OCR are unverified there, and dictation is not supported.
 
 ## Try it
 
-The app targets macOS 14+. Build with Xcode 16 or later and Swift 6. External clients and the full test suite use Node.js 22+ with no npm dependencies.
+The app targets macOS 14+ and Windows 10 or later. Build with Rust 1.90+ and the [Tauri CLI](https://v2.tauri.app/reference/cli/) 2 (`cargo install tauri-cli --version "^2" --locked`). External clients and the full test suite use Node.js 22+ with no npm dependencies.
 
 ```sh
-make run
+make run                          # macOS: bundle and open the app
+cargo run -p openskydive          # Windows, or macOS without bundling
 ```
+
+Dictation and system permissions on macOS need the bundled app. On Windows the shortcuts below use `Ctrl+Alt` in place of `Control+Option`.
 
 1. Submit text and replace it within three seconds in the offline echo demo. Press Esc to stop.
 2. Hover over a control in another app and press `Control+Option+P` to mark the target. The snapshot expires after 90 seconds. Optional local OCR uses the area around the pointer. Use the settings menu for screen capture and Accessibility permissions.
@@ -33,9 +38,10 @@ The [verification matrix](docs/verification.md) distinguishes live protocol test
 
 ## Development
 
-- `make build` compiles the debug executable. `make app` creates the locally signed `.build/OpenSkydive.app`.
-- `make test` runs offline Swift and Node tests. `make test-live` runs a real isolated DSH host with a synthetic model, two conversations and an MCP round trip.
-- `make format` formats Swift. `make check` validates sources, tests and the app signature.
+- `make build` compiles the debug executable. `make app` creates the locally signed `target/release/bundle/macos/OpenSkydive.app`. On Windows, run `cargo tauri build --bundles nsis` in `app/`.
+- `make test` runs offline Rust and Node tests. `make test-live` runs a real isolated DSH host with a synthetic model and two conversations.
+- `make format` formats Rust. `make check` validates sources, tests and the app signature.
+- [core](crates/core/) and [engine](crates/engine/) hold the product logic, [platform](crates/platform/) defines what each system must provide, [app](app/) is the window, and [protocol](protocol/) fixes the messages exchanged with [Integrations](Integrations/).
 
 See the [contributing guide](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md), [security policy](SECURITY.md) and [changelog](CHANGELOG.md).
 

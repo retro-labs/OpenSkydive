@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! On-device dictation: AVAudioEngine microphone tap feeding an SFSpeechRecognizer request.
+
+use std::panic::AssertUnwindSafe;
+use std::ptr::{self, NonNull};
+use std::sync::{Arc, Mutex};
+
+use block2::RcBlock;
+use objc2::exception;
+use objc2::rc::Retained;
+use objc2::runtime::NSObjectProtocol;
+use objc2::{AnyThread, msg_send, sel};
+use objc2_av_foundation::{AVCaptureDevice, AVMediaTypeAudio};
+use objc2_avf_audio::{AVAudioEngine, AVAudioFormat, AVAudioNodeTapBlock, AVAudioPCMBuffer, AVAudioTime};
+use objc2_foundation::{NSBundle, NSError, NSLocale, NSString, ns_string};
+use objc2_speech::{
+    SFSpeechAudioBufferRecognitionRequest, SFSpeechRecognitionResult, SFSpeechRecognitionTask, SFSpeechRecognizer,
+    SFSpeechRecognizerAuthorizationStatus,
+};
+use openskydive_core::Failure;
+use openskydive_platform::{BoxFuture, Heard, Sink, Speech};
+
+use crate::oneshot::{self, Receiver};
+use crate::{describe, lock};
+
+const NO_MICROPHONE: &str = "未检测到可用麦克风，请连接后重试，或直接输入文字";
+const NO_BUNDLE: &str = "请启动打包后的应用再使用听写";
+const NOT_ALLOWED: &str = "需要在系统设置中允许麦克风和语音识别";
+const NO_ON_DEVICE: &str = "此语言的本机听写不可用，请在系统设置中启用听写或切换语言";
+const NO_INPUT: &str = "声音输入不可用，请在系统设置中选择麦克风后重试";
+const NO_START: &str = "无法启动麦克风，请检查系统声音输入后重试";
+
+pub(crate) struct Dictation;
+
+impl Speech for Dictation {
+    fn listen(&self, locale: &str, sink: Sink) -> BoxFuture<'static, Result<Box<dyn Send>, Failure>> {
+        let locale = locale.to_owned();
+        Box::pin(async move {
+            check_microphone()?;
+            check_bundle()?;
+            let not_allowed = || Failure::from(NOT_ALLOWED);
+            // The system terminates the process if asked while the usage descriptions are missing,
+            // which `check_bundle` has ruled out.
+            let speech = request_speech_access().await.ok_or_else(not_allowed)?;
+            if speech != SFSpeechRecognizerAuthorizationStatus::Authorized {
+                return Err(not_allowed());
+            }
+            if !request_microphone_access().await.unwrap_or(false) {
+                return Err(not_allowed());
+            }
+            Ok(Box::new(Listening(start(&locale, sink)?)) as Box<dyn Send>)
+        })
+    }
+}
+
+fn has_microphone() -> bool {
+    // SAFETY: a constant exported by AVFoundation.
+    let Some(audio) = (unsafe { AVMediaTypeAudio }) else {
+        return false;
+    };
+    // SAFETY: plain class and property reads.
+    unsafe { AVCaptureDevice::defaultDeviceWithMediaType(audio).is_some_and(|device| device.isConnected()) }
+}
+
+fn check_microphone() -> Result<(), Failure> {
+    if has_microphone() {
+        Ok(())
+    } else {
+        Err(NO_MICROPHONE.into())
+    }
+}
+
+/// Speech and microphone prompts abort an application whose Info.plist lacks the usage texts.
+fn check_bundle() -> Result<(), Failure> {
+    let bundle = NSBundle::mainBundle();
+    let present = |key: &NSString| bundle.objectForInfoDictionaryKey(key).is_some();
+    if present(ns_string!("NSMicrophoneUsageDescription")) && present(ns_string!("NSSpeechRecognitionUsageDescription"))
+    {
+        Ok(())
+    } else {
+        Err(NO_BUNDLE.into())
+    }
+}
+
+fn request_speech_access() -> Receiver<SFSpeechRecognizerAuthorizationStatus> {
+    let (tx, rx) = oneshot::channel();
+    let handler = RcBlock::new(move |status: SFSpeechRecognizerAuthorizationStatus| tx.send(status));
+    // SAFETY: the handler matches the documented signature and is copied by the callee.
+    unsafe { SFSpeechRecognizer::requestAuthorization(&handler) };
+    rx
+}
+
+fn request_microphone_access() -> Receiver<bool> {
+    let (tx, rx) = oneshot::channel();
+    let handler = RcBlock::new(move |granted: objc2::runtime::Bool| tx.send(granted.as_bool()));
+    // SAFETY: a constant exported by AVFoundation, and a handler matching the documented signature.
+    unsafe {
+        if let Some(audio) = AVMediaTypeAudio {
+            AVCaptureDevice::requestAccessForMediaType_completionHandler(audio, &handler);
+        }
+    }
+    rx
+}
+
+/// Everything that runs while dictating. Owned by the guard and, through the result handler,
+/// by the recognition task until the audio is released.
+struct Session {
+    /// Cleared when dictation ends or the guard is dropped; the lock is held while calling it so
+    /// that no call can follow the clearing.
+    sink: Mutex<Option<Sink>>,
+    audio: Mutex<Option<Audio>>,
+}
+
+struct Audio {
+    engine: Retained<AVAudioEngine>,
+    request: Retained<SFSpeechAudioBufferRecognitionRequest>,
+    task: Retained<SFSpeechRecognitionTask>,
+    _recognizer: Retained<SFSpeechRecognizer>,
+}
+
+// SAFETY: AVAudioEngine, the speech request and the task are thread-safe Objective-C objects that
+// Apple's samples stop from a different thread than the one that started them.
+unsafe impl Send for Audio {}
+
+impl Audio {
+    fn stop(self) {
+        // AVFAudio may raise on a route that vanished; nothing useful can be done about that here.
+        let _ = exception::catch(AssertUnwindSafe(|| {
+            // SAFETY: plain calls on live objects.
+            unsafe {
+                self.engine.inputNode().removeTapOnBus(0);
+                self.engine.stop();
+            }
+        }));
+        // SAFETY: plain calls on live objects.
+        unsafe {
+            self.request.endAudio();
+            self.task.cancel();
+        }
+    }
+}
+
+impl Session {
+    fn heard(&self, text: Option<String>, last: bool, failure: Option<String>) {
+        let mut sink = lock(&self.sink);
+        let Some(callback) = sink.as_ref() else {
+            return;
+        };
+        if let Some(text) = text {
+            callback(Heard::Text(text));
+        }
+        if last || failure.is_some() {
+            if let Some(callback) = sink.take() {
+                callback(Heard::Ended(failure.map(Failure)));
+            }
+            drop(sink);
+            self.release();
+        }
+    }
+
+    /// Idempotent. Never called with the sink lock held: cancelling may re-enter the result handler.
+    fn release(&self) {
+        if let Some(audio) = lock(&self.audio).take() {
+            audio.stop();
+        }
+    }
+}
+
+struct Listening(Arc<Session>);
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        *lock(&self.0.sink) = None;
+        self.0.release();
+    }
+}
+
+fn start(locale: &str, sink: Sink) -> Result<Arc<Session>, Failure> {
+    let locale = NSLocale::initWithLocaleIdentifier(NSLocale::alloc(), &NSString::from_str(locale));
+    // SAFETY: plain calls on live objects.
+    let recognizer = unsafe { SFSpeechRecognizer::initWithLocale(SFSpeechRecognizer::alloc(), &locale) }
+        .filter(|recognizer| unsafe { recognizer.isAvailable() && recognizer.supportsOnDeviceRecognition() })
+        .ok_or_else(|| Failure::from(NO_ON_DEVICE))?;
+    // Permissions and devices can change while the user answers the prompts.
+    check_microphone()?;
+
+    // SAFETY: plain construction and setters on objects this function owns.
+    let (engine, request) = unsafe {
+        let request = SFSpeechAudioBufferRecognitionRequest::new();
+        request.setShouldReportPartialResults(true);
+        request.setRequiresOnDeviceRecognition(true);
+        (AVAudioEngine::new(), request)
+    };
+    start_engine(&engine, &request).map_err(|reason| Failure(format!("听写启动失败，{reason}")))?;
+
+    let session = Arc::new(Session {
+        sink: Mutex::new(Some(sink)),
+        audio: Mutex::new(None),
+    });
+    let handler = {
+        let session = session.clone();
+        RcBlock::new(move |result: *mut SFSpeechRecognitionResult, error: *mut NSError| {
+            // SAFETY: the system passes null or live objects for the duration of the call.
+            let (text, last) = unsafe { result.as_ref() }.map_or((None, false), |result| unsafe {
+                (
+                    Some(result.bestTranscription().formattedString().to_string()),
+                    result.isFinal(),
+                )
+            });
+            // SAFETY: as above.
+            session.heard(text, last, unsafe { describe(error) });
+        })
+    };
+    // SAFETY: the request and the handler match the documented signature; the task retains both.
+    let task = unsafe { recognizer.recognitionTaskWithRequest_resultHandler(&request, &handler) };
+    *lock(&session.audio) = Some(Audio {
+        engine,
+        request,
+        task,
+        _recognizer: recognizer,
+    });
+    // A result handler that already ended the session ran before the audio was stored.
+    if lock(&session.sink).is_none() {
+        session.release();
+    }
+    Ok(session)
+}
+
+/// Port of `OSDMicrophone startEngine:tap:error:`. AVFAudio can raise exceptions even during setup,
+/// so every call runs under `catch` and nothing unwinds into Rust.
+fn start_engine(
+    engine: &AVAudioEngine,
+    request: &Retained<SFSpeechAudioBufferRecognitionRequest>,
+) -> Result<(), String> {
+    let request = request.clone();
+    let tap = RcBlock::new(move |buffer: NonNull<AVAudioPCMBuffer>, _time: NonNull<AVAudioTime>| {
+        // SAFETY: the engine passes a live buffer for the duration of the call.
+        unsafe { request.appendAudioPCMBuffer(buffer.as_ref()) };
+    });
+    let mut installed = None;
+    let mut running = false;
+    let outcome = exception::catch(AssertUnwindSafe(|| -> Result<(), String> {
+        // SAFETY: plain calls on live objects.
+        let node = unsafe { engine.inputNode() };
+        // The output bus can report 44.1 kHz stereo even with no input device, so ask the input side.
+        // SAFETY: plain calls on live objects.
+        let format = unsafe { node.inputFormatForBus(0) };
+        // SAFETY: plain property reads.
+        let (channels, rate) = unsafe { (format.channelCount(), format.sampleRate()) };
+        if channels == 0 || !rate.is_finite() || rate <= 0.0 {
+            return Err(NO_INPUT.into());
+        }
+        let block = RcBlock::as_ptr(&tap) as AVAudioNodeTapBlock;
+        // Leave the format unset so AVFAudio follows the current input route.
+        let modern = sel!(installTapOnBus:bufferSize:format:error:block:);
+        if node.respondsToSelector(modern) {
+            let mut error: *mut NSError = ptr::null_mut();
+            let no_format: *const AVAudioFormat = ptr::null();
+            // SAFETY: the selector exists on this system; arguments follow its documented signature.
+            let added: bool = unsafe {
+                msg_send![&*node, installTapOnBus: 0usize, bufferSize: 1024u32, format: no_format, error: &raw mut error, block: block]
+            };
+            if !added {
+                // SAFETY: the callee sets `error` to a live object or leaves it null.
+                return Err(unsafe { describe(error) }.unwrap_or_else(|| NO_START.into()));
+            }
+        } else {
+            // SAFETY: the block matches `AVAudioNodeTapBlock`, which the node copies.
+            unsafe { node.installTapOnBus_bufferSize_format_block(0, 1024, None, block) };
+        }
+        installed = Some(node.clone());
+        // SAFETY: plain calls on live objects.
+        unsafe { engine.prepare() };
+        // SAFETY: plain call on a live object.
+        unsafe { engine.startAndReturnError() }.map_err(|error| error.localizedDescription().to_string())?;
+        running = true;
+        Ok(())
+    }));
+    let result = match outcome {
+        Ok(result) => result,
+        Err(_) => Err(NO_START.into()),
+    };
+    if let (Some(node), false) = (installed, running) {
+        // Same cleanup as the `@finally` of the Objective-C original.
+        let _ = exception::catch(AssertUnwindSafe(|| {
+            // SAFETY: plain calls on live objects.
+            unsafe {
+                node.removeTapOnBus(0);
+                engine.stop();
+            }
+        }));
+    }
+    result
+}

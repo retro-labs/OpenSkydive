@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The window draws the engine's view and sends commands back. It owns only the draft text.
+
+const { invoke } = window.__TAURI__.core
+const { listen } = window.__TAURI__.event
+
+const $ = id => document.getElementById(id)
+const command = (type, value) => invoke('command', { command: value === undefined ? { type } : { type, value } })
+const titles = { highlight: '圈出位置', click: '点击控件', type: '插入文字', scrollUp: '向上滚动', scrollDown: '向下滚动' }
+const draft = $('draft')
+const dialog = $('connect')
+
+let view
+let prefix = ''
+let shownImage
+let height = 0
+let sessions = []
+let folder = ''
+
+function element(tag, className, text) {
+  const node = document.createElement(tag)
+  if (className) node.className = className
+  node.textContent = text
+  return node
+}
+
+function fit() {
+  const needed = Math.max($('app').offsetHeight, dialog.open ? dialog.offsetHeight + 48 : 0)
+  if (needed === height) return
+  height = needed
+  invoke('fit', { height: needed, viewport: window.innerHeight })
+}
+
+function renderPhase() {
+  const demo = view.client === 'demo'
+  const { state, text, reply, error } = view.phase
+  const nodes = {
+    idle: () => [
+      element('div', 'headline', demo ? '试试中途改口' : '已连接，可以输入指令'),
+      element('div', 'caption', demo ? '发送后 3 秒内可替换内容。连接 Agent 后使用真实会话。' : '取点后可附带目标描述。每个桌面操作都需要你确认。')
+    ],
+    running: () => {
+      const row = element('div', 'row')
+      row.append(element('span', 'spinner'), element('span', 'grow', text))
+      return [row]
+    },
+    completed: () => [element('div', 'reply', reply)],
+    stopped: () => [element('div', '', '已停止本地任务')],
+    failed: () => [element('div', 'error reply', error)]
+  }
+  $('phase').replaceChildren(...nodes[state]())
+}
+
+async function renderTarget(target) {
+  $('pick-bar').hidden = !!target
+  $('target').hidden = !target
+  $('pick-hint').textContent = view.captureEnabled ? '将读取指针周围的画面和文字' : '只记录位置与可用的控件信息，截图已关闭'
+  if (!target) {
+    shownImage = undefined
+    $('manual-text').value = ''
+    return
+  }
+  $('target-description').textContent = target.description
+  $('sampling').hidden = !view.sampling
+  $('preview').hidden = !target.hasImage
+  $('preview-words').textContent = target.words || '没有识别到文字'
+  $('include-target').checked = view.includeTarget
+  $('include-target').disabled = view.client === 'demo'
+  $('with-image-label').hidden = !target.hasImage
+  $('with-image').checked = view.withImage
+  $('with-image').disabled = view.sharing
+  $('share').textContent = view.sharing ? '撤销 MCP 共享' : '共享给 MCP'
+  $('share').disabled = view.sampling
+  $('allow-input').checked = view.allowsInput
+  $('manual').hidden = !view.allowsInput || !!view.pending
+  if (target.hasImage && shownImage !== target.id) {
+    shownImage = target.id
+    const jpeg = await invoke('image')
+    if (shownImage !== target.id) return
+    URL.revokeObjectURL($('preview-image').src)
+    $('preview-image').src = URL.createObjectURL(new Blob([jpeg], { type: 'image/jpeg' }))
+  }
+}
+
+function renderComposer() {
+  const demo = view.client === 'demo'
+  const live = view.client === 'live'
+  const running = view.phase.state === 'running'
+  const empty = !draft.value.trim()
+  $('voice').textContent = view.listening ? '结束听写' : '听写'
+  $('voice').classList.toggle('recording', view.listening)
+  draft.placeholder = view.listening ? '正在听写…' : '输入指令，按回车发送'
+  draft.disabled = view.listening
+  $('queue').hidden = !(running && live)
+  $('queue').disabled = empty
+  $('send').textContent = running ? (live ? '改口' : demo ? '替换' : '等待') : '发送'
+  $('send').disabled = empty || view.busy || view.sampling || (running && !demo && !live)
+  $('stop').disabled = view.busy
+}
+
+function render(next) {
+  const listening = view?.listening
+  view = next
+  $('client').textContent = view.title
+  $('session').textContent = view.client === 'demo' ? '离线回显 · 不会发送给外部服务' : view.sessionId
+  $('open-connect').disabled = view.phase.state === 'running' || view.busy
+  $('locale').value = view.locale
+  $('capture').checked = view.captureEnabled
+  renderTarget(view.target)
+  renderPhase()
+  $('review').hidden = !view.pending
+  if (view.pending) {
+    $('review-action').textContent = titles[view.pending.action]
+    $('review-text').textContent = view.pending.text ?? ''
+  }
+  // Dictation appends to whatever was typed before it started.
+  if (view.listening && !listening) prefix = draft.value
+  if (view.listening) draft.value = prefix + view.dictation
+  renderComposer()
+  $('status').textContent = view.status
+  $('connecting').hidden = !view.connecting
+  renderConnect()
+  fit()
+}
+
+async function send() {
+  if (await invoke('submit', { text: draft.value })) draft.value = ''
+  renderComposer()
+  draft.focus()
+}
+
+async function queue() {
+  if (await invoke('revise', { mode: 'queue', text: draft.value })) draft.value = ''
+  renderComposer()
+}
+
+function closeMenu() {
+  $('settings').open = false
+}
+
+// Connection dialog
+
+function kind() {
+  return $('kind').value
+}
+
+function access() {
+  const session = sessions[$('live-session').value]
+  switch (kind()) {
+    case 'demo': return { kind: 'demo' }
+    case 'live': return session && { kind: 'live', host: session.host, sessionId: session.sessionId }
+    case 'workbuddy': return $('token').value && { kind: 'workbuddy', token: $('token').value }
+    default: return folder && { kind: kind(), cwd: folder }
+  }
+}
+
+function renderConnect() {
+  const shown = ['demo', 'live', 'workbuddy'].includes(kind()) ? kind() : 'acp'
+  for (const panel of dialog.querySelectorAll('[data-kind]')) panel.hidden = panel.dataset.kind !== shown
+  $('folder').textContent = folder || '未选择工作目录'
+  $('do-connect').disabled = !access() || view.connecting
+  for (const control of dialog.querySelectorAll('select, input, #refresh, #choose-folder, #cancel-connect')) {
+    control.disabled = view.connecting
+  }
+}
+
+async function refresh() {
+  sessions = []
+  let message = ''
+  try {
+    sessions = await invoke('sessions')
+    if (!sessions.length) message = '未找到会话，请确认宿主已加载插件。'
+  } catch (error) { message = String(error) }
+  const options = sessions.map((session, index) =>
+    new Option(`${session.title}  ${session.sessionId} ${session.running ? '· 忙碌' : ''}`, index))
+  $('live-session').replaceChildren(new Option('请选择会话', ''), ...options)
+  if (kind() === 'live') $('connect-message').textContent = message
+  renderConnect()
+}
+
+async function connect() {
+  try {
+    await invoke('connect', { access: access() })
+    draft.value = ''
+    dialog.close()
+  } catch (error) { $('connect-message').textContent = String(error) }
+}
+
+$('open-connect').onclick = () => {
+  $('connect-message').textContent = ''
+  dialog.showModal()
+  invoke('modal', { open: true })
+  refresh()
+  fit()
+}
+dialog.onclose = () => {
+  invoke('modal', { open: false })
+  fit()
+  draft.focus()
+}
+dialog.oncancel = event => { if (view.connecting) event.preventDefault() }
+$('cancel-connect').onclick = () => dialog.close()
+$('refresh').onclick = refresh
+$('kind').onchange = () => {
+  $('connect-message').textContent = ''
+  $('token').value = ''
+  renderConnect()
+}
+$('live-session').onchange = renderConnect
+$('token').oninput = renderConnect
+$('choose-folder').onclick = async () => {
+  folder = await invoke('choose_folder') ?? folder
+  renderConnect()
+}
+$('connect-form').onsubmit = event => {
+  event.preventDefault()
+  connect()
+}
+
+// Main window
+
+$('composer').onsubmit = event => {
+  event.preventDefault()
+  send()
+}
+draft.oninput = renderComposer
+$('queue').onclick = queue
+$('stop').onclick = () => command('stop')
+$('voice').onclick = () => command('toggleVoice')
+$('schedule-pick').onclick = () => command('schedulePick')
+$('annotate').onclick = () => command('annotate')
+$('clear-target').onclick = () => command('clearTarget')
+$('include-target').onchange = event => command('includeTarget', event.target.checked)
+$('with-image').onchange = event => command('withImage', event.target.checked)
+$('share').onclick = () => command('toggleShare')
+$('allow-input').onchange = event => command('allowInput', event.target.checked)
+$('manual-action').onchange = () => {
+  const typing = $('manual-action').value === 'type'
+  $('manual-text').hidden = !typing
+  $('manual-hint').hidden = typing
+}
+$('preview-step').onclick = () => {
+  const action = $('manual-action').value
+  command('propose', { action, text: action === 'type' ? $('manual-text').value : null })
+}
+$('reject').onclick = () => command('reject')
+$('confirm').onclick = () => command('confirm', view.pending)
+$('locale').onchange = event => command('locale', event.target.value)
+$('capture').onchange = event => {
+  command('capture', event.target.checked)
+  closeMenu()
+}
+$('check-accessibility').onclick = () => {
+  command('checkAccessibility')
+  closeMenu()
+}
+$('copy-mcp').onclick = () => {
+  command('copyMcpConfig')
+  closeMenu()
+}
+window.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !dialog.open) command('stop')
+})
+
+new ResizeObserver(fit).observe($('app'))
+new ResizeObserver(fit).observe(dialog)
+
+const environment = await invoke('environment')
+for (const key of document.querySelectorAll('kbd[data-key]')) key.textContent = environment.keys[key.dataset.key]
+$('check-accessibility').hidden = !environment.macos
+
+await listen('view', event => render(event.payload))
+await listen('draft', event => {
+  if (!draft.value) draft.value = event.payload
+  renderComposer()
+})
+render(await invoke('view'))
+draft.focus()

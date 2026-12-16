@@ -2,17 +2,22 @@
 
 **简体中文** · [English](README.en.md) · [接入指南](docs/integrations.md) · [架构](docs/architecture.md) · [贡献指南](CONTRIBUTING.md)
 
-在 macOS 上指向一个控件，用文字或听写告诉 Agent 你想做什么。你可以让它圈出位置，也可以逐步审核它建议的点击、文字输入和滚动。OpenSkydive 可以连接已有的 DeepSeek Harness 宿主会话、创建单独的 ACP 会话，或把桌面工具提供给支持 MCP 的客户端。
+在 macOS 或 Windows 上指向一个控件，用文字或听写告诉 Agent 你想做什么。你可以让它圈出位置，也可以逐步审核它建议的点击、文字输入和滚动。OpenSkydive 可以连接已有的 DeepSeek Harness 宿主会话、创建单独的 ACP 会话，或把桌面工具提供给支持 MCP 的客户端。
 
-**0.2.1 开发版**。默认进入本地回显，截图、MCP 共享、输入操作均默认关闭。首次跑通建议用本地演示和隔离的 DSH 测试。客户端账号、系统授权与验证范围见[实测记录](docs/verification.md)。
+**0.3.0 开发版**。默认进入本地回显，截图、MCP 共享、输入操作均默认关闭。首次跑通建议用本地演示和隔离的 DSH 测试。客户端账号、系统授权与验证范围见[实测记录](docs/verification.md)。
+
+**Windows 版尚未在真机上运行过。** 代码已通过 Windows 目标的类型检查，取点、操作、截图和文字识别的实际行为待验证，听写暂不支持。
 
 ## 快速开始
 
-应用目标为 macOS 14+。源码构建使用带 Swift 6 的 Xcode 16 或更新版本。连接真实客户端和运行完整测试需要 Node.js 22+，免安装 npm 依赖。
+应用目标为 macOS 14+ 和 Windows 10 及以上。源码构建需要 Rust 1.90+ 和 [Tauri CLI](https://v2.tauri.app/reference/cli/) 2（`cargo install tauri-cli --version "^2" --locked`）。连接真实客户端和运行完整测试需要 Node.js 22+，免安装 npm 依赖。
 
 ```sh
-make run
+make run                          # macOS：打包并打开应用
+cargo run -p openskydive          # Windows，或在 macOS 上不打包直接运行
 ```
+
+macOS 上的听写和系统授权需要打包后的应用。Windows 快捷键把下文的 `⌃⌥` 换成 `Ctrl+Alt`。
 
 1. 在本地演示中输入「按成交额排序」，按 Return。3 秒内再提交「只看华东区」，只会回显第二句。按 Esc 可停止。
 2. 把指针放到另一个应用的控件上，按 `⌃⌥P`。橙色圆圈标明取点位置，窗口显示绑定的控件或屏幕坐标。
@@ -43,14 +48,16 @@ TRAE、Qoder 和 WorkBuddy 桌面端均可按[接入指南](docs/integrations.md
 
 | 命令 | 用途 |
 | --- | --- |
-| `make build` / `make app` | 构建调试程序或本地签名的 `.build/OpenSkydive.app` |
-| `make test` | 默认离线测试，包括 Swift、Vision 和 Node.js 协议测试 |
-| `make test-live` | 启动独立 DSH Web 宿主和离线模型，运行双会话与 MCP 联调，需要 `dsh` |
+| `make build` / `make app` | 构建调试程序或本地签名的 `target/release/bundle/macos/OpenSkydive.app` |
+| `make test` | 默认离线测试，包括 Rust 核心与引擎、Vision 和 Node.js 协议测试 |
+| `make test-live` | 启动独立 DSH Web 宿主和离线模型，运行双会话联调，需要 `dsh` |
 | `make dsh-web` | 启动本机 DSH Web 并临时加载插件，使用当前 DSH 配置 |
 | `make mcp-config` | 输出指向本机 Node 和本仓库入口的 MCP 配置 |
-| `make format` / `make check` | 格式化 Swift 或运行格式、语法、测试、打包、签名校验 |
+| `make format` / `make check` | 格式化 Rust 或运行格式、静态检查、测试、打包、签名校验 |
 
-[核心层](Sources/OpenSkydiveCore/)管理请求和桌面操作状态，[适配层](Sources/OpenSkydiveAdapters/)负责进程通信，[桌面应用](Sources/OpenSkydive/)提供交互与原生能力。[Integrations](Integrations/) 存放 DSH、ACP、WorkBuddy 和 MCP 的实现。
+Windows 安装包用 `cargo tauri build --bundles nsis` 在 `app/` 目录生成。
+
+[core](crates/core/) 管理请求和桌面操作状态，[engine](crates/engine/) 编排全部用例，[platform](crates/platform/) 定义系统能力，由 [platform-macos](crates/platform-macos/) 和 [platform-windows](crates/platform-windows/) 实现。[app](app/) 提供窗口与界面，[Integrations](Integrations/) 存放 DSH、ACP、WorkBuddy 和 MCP 的实现，[protocol](protocol/) 固定它们之间的消息格式。
 
 欢迎提交 Issue 和 Pull Request。请阅读[贡献指南](CONTRIBUTING.md)、[社区行为准则](CODE_OF_CONDUCT.md)、[安全策略](SECURITY.md)和[变更记录](CHANGELOG.md)。
 

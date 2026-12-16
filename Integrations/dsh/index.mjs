@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { basename } from 'node:path'
 import { listen } from './socket.mjs'
 
 export const inject = ['agents', 'sessionController']
@@ -20,7 +21,7 @@ export function sessionCommands(ctx) {
     if (method === 'list') {
       return ctx.agents.list().filter(a => !a.parentAgent).map(a => ({
         sessionId: a.session.id, running: a.status === 'running',
-        title: a.session.header?.cwd?.split('/').at(-1) || ''
+        title: basename(a.session.header?.cwd || '')
       }))
     }
     const agent = ctx.agents.get(sessionId)

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh-Hans</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>将你主动开始听写时说的话转成草稿。</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>使用本机语音识别生成可编辑指令。</string>
+</dict>
+</plist>

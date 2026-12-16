@@ -1,12 +1,9 @@
-# SwiftPM and Xcode build state
+# Cargo and Tauri build state
+target/
+app/src-tauri/gen/
+
+# Scratch space of the connector tests and `make dsh-web`
 .build/
-.swiftpm/
-DerivedData/
-xcuserdata/
-*.xcuserstate
-*.xcarchive
-*.dSYM/
-*.xctestplan.user
 
 # macOS and local settings
 .DS_Store

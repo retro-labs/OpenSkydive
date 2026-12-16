@@ -14,7 +14,7 @@
 
 ## ACP 独立会话
 
-在终端安装并登录所选客户端，确保启动 OpenSkydive 的环境能找到下面的命令。若从 Finder 启动时找不到自定义路径，可在终端从项目目录执行 `.build/OpenSkydive.app/Contents/MacOS/OpenSkydive` 以继承当前 PATH。
+在终端安装并登录所选客户端，确保启动 OpenSkydive 的环境能找到下面的命令。若从 Finder 启动时找不到自定义路径，可在终端从项目目录执行 `target/release/bundle/macos/OpenSkydive.app/Contents/MacOS/OpenSkydive` 以继承当前 PATH。Windows 上通过 npm 安装的命令行客户端是 `.cmd` 脚本，连接器经由 `cmd.exe` 启动它们。
 
 | 客户端 | 启动命令 | 隔离探测命令 |
 | --- | --- | --- |

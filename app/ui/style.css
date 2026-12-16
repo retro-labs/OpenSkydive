@@ -1,0 +1,291 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+:root {
+  color-scheme: light dark;
+  --fg: #1d1d1f;
+  --muted: #6e6e73;
+  --bg: #f5f5f7;
+  --surface: #ffffff;
+  --border: #d2d2d7;
+  --accent: #0a6cff;
+  --warning: #e8730c;
+  --danger: #d70015;
+  font: 13px/1.45 system-ui, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #f5f5f7;
+    --muted: #a1a1a6;
+    --bg: #1e1e20;
+    --surface: #2c2c2e;
+    --border: #48484a;
+    --accent: #3b8cff;
+    --warning: #ff9f0a;
+    --danger: #ff453a;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  color: var(--fg);
+  background: var(--bg);
+  overflow: hidden;
+  user-select: none;
+  cursor: default;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 580px;
+  padding: 16px 18px;
+}
+
+header,
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.row.top {
+  align-items: flex-start;
+}
+
+.row.wrap {
+  flex-wrap: wrap;
+}
+
+header {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.identity {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.identity strong {
+  font-size: 14px;
+}
+
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.medium {
+  font-weight: 600;
+}
+
+.caption {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ellipsis {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+section.row {
+  flex-direction: row;
+}
+
+button,
+select,
+input:not([type="checkbox"]) {
+  font: inherit;
+  color: inherit;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+button:disabled,
+input:disabled,
+select:disabled {
+  opacity: 0.45;
+}
+
+button.primary {
+  color: #fff;
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+button.warning {
+  color: #fff;
+  border-color: var(--warning);
+  background: var(--warning);
+}
+
+button.danger,
+button.recording {
+  color: var(--danger);
+}
+
+label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+kbd {
+  font: inherit;
+}
+
+.box {
+  min-height: 67px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  justify-content: center;
+}
+
+.box .headline {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.box .error {
+  color: var(--danger);
+}
+
+.box .reply,
+pre {
+  margin: 0;
+  max-height: 110px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  user-select: text;
+  cursor: text;
+}
+
+#review-text {
+  max-height: 60px;
+}
+
+#preview-image {
+  max-width: 215px;
+  max-height: 115px;
+  border-radius: 4px;
+}
+
+#preview-words {
+  flex: 1;
+  height: 100px;
+}
+
+#status,
+#session,
+#connect-message {
+  user-select: text;
+}
+
+.menu {
+  position: relative;
+}
+
+.menu summary {
+  list-style: none;
+  height: 28px;
+  padding: 0 10px;
+  line-height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.menu-body {
+  position: absolute;
+  z-index: 10;
+  top: 32px;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 220px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 18%);
+}
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+dialog {
+  width: 485px;
+  padding: 20px 22px;
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 30%);
+}
+
+dialog form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+dialog h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+dialog p {
+  margin: 0 0 8px;
+}
+
+dialog input[type="password"] {
+  width: 100%;
+}

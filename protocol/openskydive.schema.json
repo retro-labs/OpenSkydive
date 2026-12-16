@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:openskydive:protocol",
+  "title": "OpenSkydive local protocol",
+  "description": "Every message is one line of UTF-8 JSON. Receivers ignore unknown fields in agent output but never produce them. String lengths count Unicode code points.",
+  "$defs": {
+    "intent": {
+      "description": "One annotation or one reviewed action on the sampled control. Coordinates are fractions of the sampled region from its top left and may only move an annotation.",
+      "type": "object",
+      "required": ["target", "action"],
+      "properties": {
+        "target": { "type": "string", "minLength": 1 },
+        "action": { "enum": ["highlight", "click", "type", "scrollUp", "scrollDown"] },
+        "x": { "type": "number", "minimum": 0, "maximum": 1 },
+        "y": { "type": "number", "minimum": 0, "maximum": 1 },
+        "label": { "type": "string", "maxLength": 60 },
+        "text": { "type": "string" }
+      },
+      "dependentRequired": { "x": ["y"], "y": ["x"] },
+      "allOf": [
+        { "if": { "required": ["x"] }, "then": { "properties": { "action": { "const": "highlight" } } } },
+        {
+          "if": { "properties": { "action": { "const": "type" } } },
+          "then": { "required": ["text"], "properties": { "text": { "minLength": 1, "maxLength": 500 } } }
+        }
+      ]
+    },
+    "hostSession": {
+      "type": "object",
+      "required": ["host", "sessionId", "title", "running"],
+      "additionalProperties": false,
+      "properties": {
+        "host": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "title": { "type": "string" },
+        "running": { "type": "boolean" }
+      }
+    },
+    "bridgeRequest": {
+      "description": "Application to connector process. The connector answers each request once with the same id, except answer.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["id", "method"],
+          "additionalProperties": false,
+          "properties": { "id": { "type": "string" }, "method": { "enum": ["sessions", "desktop", "disconnect"] } }
+        },
+        {
+          "type": "object",
+          "required": ["id", "method", "kind"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string" },
+            "method": { "const": "connect" },
+            "kind": { "enum": ["live", "dsh", "trae", "qoder", "workbuddy"] },
+            "host": { "type": "string" },
+            "sessionId": { "type": "string" },
+            "token": { "type": "string" },
+            "cwd": { "type": "string" }
+          }
+        },
+        {
+          "description": "The id doubles as the host request id and must be a UUID. image is base64 JPEG.",
+          "type": "object",
+          "required": ["id", "method", "binding", "text"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string", "pattern": "^[0-9a-fA-F-]{36}$" },
+            "method": { "const": "send" },
+            "binding": { "type": "string" },
+            "text": { "type": "string" },
+            "image": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["id", "method", "binding", "text"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string" },
+            "method": { "enum": ["steer", "queue"] },
+            "binding": { "type": "string" },
+            "text": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["id", "method", "binding"],
+          "additionalProperties": false,
+          "properties": { "id": { "type": "string" }, "method": { "const": "stop" }, "binding": { "type": "string" } }
+        },
+        {
+          "description": "Reply to a desktop event. Carries either error or text with an optional base64 JPEG.",
+          "type": "object",
+          "required": ["id", "method"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string" },
+            "method": { "const": "answer" },
+            "text": { "type": "string" },
+            "image": { "type": "string" },
+            "error": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "bridgeResponse": {
+      "description": "Connector process to application. A failure has error and may lack id when the request line was not JSON.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["error"],
+          "additionalProperties": false,
+          "properties": { "id": { "type": "string" }, "error": { "type": "string" } }
+        },
+        {
+          "type": "object",
+          "required": ["id"],
+          "additionalProperties": false,
+          "properties": { "id": { "type": "string" } }
+        },
+        {
+          "type": "object",
+          "required": ["id", "text"],
+          "additionalProperties": false,
+          "properties": { "id": { "type": "string" }, "text": { "type": "string" } }
+        },
+        {
+          "type": "object",
+          "required": ["id", "host"],
+          "additionalProperties": false,
+          "properties": { "id": { "type": "string" }, "host": { "type": "string" } }
+        },
+        {
+          "type": "object",
+          "required": ["id", "sessions"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string" },
+            "sessions": { "type": "array", "items": { "$ref": "#/$defs/hostSession" } }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["id", "sessionId", "images", "binding"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string" },
+            "sessionId": { "type": "string" },
+            "images": { "type": "boolean" },
+            "binding": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "bridgeEvent": {
+      "description": "A desktop tool call from one local MCP process, identified by channel. The application replies with answer.",
+      "type": "object",
+      "required": ["event", "id", "tool", "channel"],
+      "additionalProperties": false,
+      "properties": {
+        "event": { "const": "desktop" },
+        "id": { "type": "string" },
+        "tool": { "enum": ["openskydive_context", "openskydive_highlight", "openskydive_propose"] },
+        "channel": { "type": "string" },
+        "target": { "type": "string" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "label": { "type": "string" },
+        "action": { "type": "string" },
+        "text": { "type": "string" }
+      }
+    },
+    "localDescriptor": {
+      "description": "File <kind>-<12 hex>.json in the private directory. The endpoint is <name>.sock beside it, or the pipe \\\\.\\pipe\\openskydive-<name> on Windows.",
+      "type": "object",
+      "required": ["token"],
+      "additionalProperties": false,
+      "properties": { "token": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
+    },
+    "localRequest": {
+      "type": "object",
+      "required": ["token", "message"],
+      "additionalProperties": false,
+      "properties": { "token": { "type": "string" }, "message": { "type": "object" } }
+    },
+    "localResponse": {
+      "oneOf": [
+        { "type": "object", "required": ["value"], "additionalProperties": false, "properties": { "value": {} } },
+        {
+          "type": "object",
+          "required": ["error"],
+          "additionalProperties": false,
+          "properties": { "error": { "type": "string" } }
+        }
+      ]
+    }
+  }
+}

@@ -1,38 +1,63 @@
 # OpenSkydive 运行架构
 
 ```text
-SwiftUI 悬浮窗 ── Workspace ── AgentSession / DesktopGate
-                    │
-                    ├─ 本机听写、ScreenCaptureKit、Vision、AppKit、Accessibility
-                    │
-                    └─ Bridge（独立子进程，逐行 JSON）
-                         ├─ DSH 插件  ── Unix socket ── 活动宿主会话
-                         ├─ ACP 客户端 ── stdio ── dsh / traecli / qoder
-                         ├─ WorkBuddy ── HTTPS ── 本地助理消息渠道
-                         └─ 桌面请求  ←── Unix socket ←── MCP stdio 服务 ←── 宿主
+app  窗口、快捷键、标注浮层（Tauri 2，界面为 app/ui 的静态网页）
+ │   只绘制 engine 给出的视图，只发回命令
+ ▼
+engine  全部用例：提交、改口、停止、取点、共享、审核、听写
+ ├─ core      会话与审核状态机，无读写、无系统调用
+ ├─ platform  能力接口：取点、执行与核验、截图、文字识别、听写、权限
+ │    ├─ platform-macos    辅助功能、ScreenCaptureKit、Vision、Speech
+ │    ├─ platform-windows  UI Automation、GDI、Windows.Media.Ocr
+ │    └─ fake              离线替身，默认测试只用它
+ └─ bridge    独立子进程，逐行 JSON
+      └─ Integrations（Node.js）
+           ├─ DSH 插件  ── 本机通道 ── 活动宿主会话
+           ├─ ACP 客户端 ── stdio ── dsh / traecli / qoder
+           ├─ WorkBuddy ── HTTPS ── 本地助理消息渠道
+           └─ 桌面请求  ←── 本机通道 ←── MCP stdio 服务 ←── 宿主
 ```
 
-[核心层](../Sources/OpenSkydiveCore/)只依赖 Foundation。`AgentSession` 管理一次活动请求，`DesktopGate` 管理一次取点和一次待审操作。两者由主线程上的 [Workspace](../Sources/OpenSkydive/Workspace.swift) 协调。原生权限与实际输入保留在应用进程。跨进程通信由 [Bridge](../Sources/OpenSkydiveAdapters/Bridge.swift) 和 [Node.js 连接器](../Integrations/bridge.mjs) 处理，每条管道独立读写。
+[core](../crates/core/) 是纯数据和状态迁移。`AgentSession` 管理一次活动请求，`DesktopGate` 管理一次取点和一次待审操作。[engine](../crates/engine/) 由一个任务独占全部状态，逐条处理消息。耗时的工作在旁边运行，结果带着它所属的请求、目标或序号回来，对不上当前状态就丢弃。[platform](../crates/platform/src/lib.rs) 的接口只用中立类型，取到的控件留在平台层的目标对象里，上层拿不到原生句柄。
+
+桥接消息、动作意图和本机通道的格式由 [protocol](../protocol/openskydive.schema.json) 固定。Rust 与 Node.js 的测试读取同一份[样例](../protocol/samples.json)。
+
+## 两个系统的差异
+
+| 项目 | macOS | Windows |
+| --- | --- | --- |
+| 坐标 | 以主显示器左上角为原点的逻辑点 | 虚拟屏幕的物理像素，局部区域按显示器缩放 |
+| 插入文字 | 写入控件的选区 | 读出当前值，在选区处拼接后整体写回。读不到选区时追加到末尾 |
+| 权限 | 辅助功能、屏幕录制、麦克风、语音识别逐项授权 | 没有逐项授权。普通权限的进程操作不了管理员权限的窗口，表现为取点只有位置或操作被拒绝 |
+| 截图排除自身 | 捕获时按应用过滤 | 两个窗口设置为不进入截图 |
+| 听写 | 本机语音识别 | 暂不支持，按钮返回提示 |
+
+引擎不换算坐标，只在一次取点的区域内做相对计算。
 
 ## 会话与停止
 
-- 听写按次检查默认麦克风，授权后再确认设备仍可用。[音频启动模块](../Sources/OpenSkydiveAudio/Microphone.m)检查硬件输入的采样率和声道数，在 Objective-C 内处理 `AVFAudio` 启动异常。仅启动成功的引擎交给 Swift 管理，启动失败时清理已安装的音频回调并保留草稿。
-- `clientID` 和 `sessionID` 共同标识对话。远程连接另有随机绑定 ID，重连后旧绑定无法发送。每条本地请求有独立 UUID，只有当前请求可以更新界面。
-- 离线回显可用第二次提交替换第一次。DSH 插件按 `host`、`sessionId` 和本次运行的请求 ID 处理 `steer`、`queue` 和取消，不依据当前前台窗口路由。队列清理由宿主的 `updateQueue` 完成，`cancel` 的接受回执不代表已撤销已完成的动作。
+- 听写按次检查默认麦克风，授权后再确认设备仍可用。macOS 平台层检查硬件输入的采样率和声道数，并拦住 `AVFAudio` 启动时抛出的异常。启动失败时清理已安装的音频回调，草稿保留在窗口里。
+- 客户端名和会话 ID 共同标识对话。远程连接另有随机绑定 ID，重连后旧绑定无法发送。每条本地请求有独立标识，只有当前请求可以更新界面。
+- 离线回显可用第二次提交替换第一次。DSH 插件按宿主、会话 ID 和本次运行的请求 ID 处理改口、排队和取消，不依据当前前台窗口路由。队列清理由宿主的 `updateQueue` 完成，取消的接受回执不代表已撤销已完成的动作。
 - ACP 同时只允许一轮。仅拼接当前会话的文本块。收到 `session/cancel` 对应的 `cancelled` 才显示已确认。3 秒没有收到确认会关闭子进程，用户需要重新连接。
 - WorkBuddy 查询到新用户消息时停止自动关联。停止会中止本地 HTTP 请求和后续轮询。
 - 本地停止优先失效请求、听写、延时取点、标注、待审操作与共享通道，再等待宿主结果。晚到的结果不能重新发起操作。
+- 关闭主窗口或退出应用会结束连接器子进程。子进程在输入关闭后自行取消当前请求并清理通道。
 
 ## 取点与动作
 
-全局快捷键在唤起窗口前保存 Core Graphics 坐标、显示器、窗口和可用的辅助功能控件。开启局部捕获后，按显示器逻辑坐标裁取指针附近最多 520 × 300 点的区域。ScreenCaptureKit 排除本应用，Vision 在本机识别 JPEG。目标 90 秒后失效。截图与 OCR 保存在内存中，传给外部 Agent 后由对方管理。
+全局快捷键在唤起窗口前保存指针坐标、显示器、窗口和可用的控件。开启局部捕获后，裁取指针附近最多 520 × 300 逻辑单位的区域，在本机识别文字。目标 90 秒后失效。截图与识别结果保存在内存中，传给外部 Agent 后由对方管理。密码框和本应用自己的控件不采集。
 
-标注使用左上角为原点的归一化坐标。`DesktopIntent` 仅允许 `highlight` 改变标注位置。其他动作必须使用原始控件。应用在本地确认时先消费待审动作，再重新检查目标的窗口 ID、控件身份、边界、描述与密码框属性。任一项不符即停止。点击使用 `AXPress`，文字插入使用 `AXSelectedText`，滚动使用可访问的垂直滚动条。无障碍树没有暴露这些能力的窗口可能拒绝操作。
+标注使用左上角为原点的归一化坐标。动作意图里只有 `highlight` 可以带坐标，其他动作必须作用于取点时的控件。用户确认时先消费待审动作，再由平台层重新核对窗口、控件身份、边界、描述与密码框属性，任一项不符即停止。没有暴露相应能力的窗口可能拒绝操作。
 
 Agent 可以在回复末尾单独输出一行 JSON，例如 `{"target":"当前目标 ID","action":"highlight","label":"排序入口"}`。只处理附带了同一目标的本轮结果。也可以从 MCP 调用相同的标注和审核机制。
 
 ## 本机通信
 
-插件与 MCP 服务使用当前用户的 `~/Library/Application Support/OpenSkydive` 目录，权限为 `0700`。需要自定义位置时，所有参与进程必须使用同一个 `OPENSKYDIVE_DIR`，socket 完整路径不超过 103 字节。应用在用户共享目标后才开始接受桌面连接，当前授权只绑定第一个读取目标的通道。撤销共享、重新取点、切换会话、停止或成功消费动作会使旧授权失效。这个目录以本机用户为信任边界。
+插件、MCP 服务和应用通过当前用户的私有目录找到彼此。macOS 为 `~/Library/Application Support/OpenSkydive`，权限 `0700`。Windows 为 `%LOCALAPPDATA%\OpenSkydive`。需要自定义位置时，所有参与进程必须使用同一个 `OPENSKYDIVE_DIR`。
+
+每个监听方在目录里写一个描述文件 `<类型>-<12 位十六进制>.json`，内含随机令牌，退出时删除。端点在 macOS 上是同名的 `.sock` 文件，完整路径不超过 103 字节。在 Windows 上是命名管道 `\\.\pipe\openskydive-<名称>`。每条命令都要带上描述文件里的令牌。Windows 的管道名对本机所有用户可见，令牌是那里的边界。
+
+应用在用户共享目标后才开始接受桌面连接，当前授权只绑定第一个读取目标的通道。撤销共享、重新取点、切换会话、停止或成功消费动作会使旧授权失效。这个目录以本机用户为信任边界。
 
 更多信息见[接入方式](integrations.md)和[验证记录](verification.md)。

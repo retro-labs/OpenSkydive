@@ -1,0 +1,38 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+html,
+body {
+  margin: 0;
+  width: 260px;
+  height: 100px;
+  overflow: hidden;
+  background: transparent;
+}
+
+#label {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  max-width: 258px;
+  height: 22px;
+  padding: 0 10px;
+  transform: translateX(-50%);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #fff;
+  font: bold 14px/22px system-ui, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  background: rgb(0 0 0 / 85%);
+}
+
+#ring {
+  position: absolute;
+  top: 42px;
+  left: 106px;
+  width: 48px;
+  height: 48px;
+  box-sizing: border-box;
+  border: 3.5px solid #ff9500;
+  border-radius: 50%;
+  background: rgb(255 149 0 / 13%);
+}

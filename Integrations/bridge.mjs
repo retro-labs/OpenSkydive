@@ -33,6 +33,10 @@ async function handle(p) {
     case 'sessions': return {sessions: await sessions()}
     case 'desktop':
       if (!desktop) desktop = listen('desktop', p => p.tool === 'ping' ? {ok:true} : forward(p))
+      try { await desktop.ready } catch (error) {
+        desktop.close(); desktop = undefined
+        throw Error(`无法开启本机共享通道 (${error.code})`)
+      }
       return {host:desktop.name}
     case 'connect': {
       if (active || connecting || stopping) throw Error('请等待上一条请求结束')
