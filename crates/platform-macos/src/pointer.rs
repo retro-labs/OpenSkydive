@@ -6,9 +6,9 @@ use objc2_app_kit::NSRunningApplication;
 use objc2_application_services::AXError;
 use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGDirectDisplayID, CGDisplayBounds, CGError, CGEvent, CGGetDisplaysWithPoint,
-    CGRectMakeWithDictionaryRepresentation, CGWindowID, CGWindowListCopyWindowInfo, CGWindowListOption,
-    kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowNumber,
+    CGDirectDisplayID, CGDisplayBounds, CGError, CGEvent, CGEventTapLocation, CGGetDisplaysWithPoint,
+    CGRectMakeWithDictionaryRepresentation, CGScrollEventUnit, CGWindowID, CGWindowListCopyWindowInfo,
+    CGWindowListOption, kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowNumber,
 };
 use openskydive_core::Failure;
 use openskydive_platform::{BoxFuture, Input, Performed, Point, Pointer, Rect, Target};
@@ -24,6 +24,16 @@ pub(crate) struct Desktop;
 impl Pointer for Desktop {
     fn sample(&self) -> Result<Box<dyn Target>, Failure> {
         Ok(Box::new(Spot::sample()?))
+    }
+
+    fn wheel(&self, pixels: i32) -> Result<(), Failure> {
+        // Positive wheel values move the content back up, hence the sign. The event gets no
+        // position: the system delivers it under the pointer, and setting one moves the pointer.
+        let event = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, -pixels, 0, 0)
+            .ok_or_else(|| Failure::from("无法生成滚轮事件"))?;
+        // Events posted at the HID tap were not delivered on macOS 27.0.1. These were.
+        CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&event));
+        Ok(())
     }
 }
 

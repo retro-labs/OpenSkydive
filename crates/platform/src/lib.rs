@@ -60,6 +60,9 @@ pub trait Pointer: Send + Sync {
     /// Samples what is under the pointer right now. Refuses password fields and this
     /// application's own windows. Without an accessible control the target is position only.
     fn sample(&self) -> Result<Box<dyn Target>, Failure>;
+    /// Turns the wheel by about this many pixels over whatever is under the pointer, as the
+    /// user's own mouse would. Positive moves towards the end of the content.
+    fn wheel(&self, pixels: i32) -> Result<(), Failure>;
 }
 
 /// A sampled pointer position that keeps its native window and control until dropped.

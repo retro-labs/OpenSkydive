@@ -2,13 +2,13 @@
 
 mod live;
 
-use std::fmt::Write;
+use std::fmt::{self, Write};
+use std::fs::File;
 use std::sync::Arc;
 use std::time::Duration;
 
 use openskydive_core::{
-    AgentSession, DesktopAction, DesktopGate, DesktopIntent, Failure, RequestId, SessionBinding, SessionState, Step,
-    Stepper,
+    AgentSession, DesktopAction, DesktopGate, DesktopIntent, Failure, RequestId, SessionBinding, SessionState,
 };
 use openskydive_platform::{Heard, Input, Performed, Platform, Point, Rect, Target};
 use serde::Deserialize;
@@ -89,14 +89,27 @@ pub(crate) enum Msg {
     Performed(Result<Performed, Failure>),
     /// Time to decide what the live session heard.
     Settle(u64),
-    /// One step of a spoken scroll came back, with the target it borrowed.
-    Stepped {
-        step: Step,
-        target: String,
-        native: Option<Box<dyn Target>>,
-        result: Result<Performed, Failure>,
+    /// A run of the wheel ended by itself.
+    Glided {
+        tag: u64,
+        rest: Result<live::Rest, Failure>,
     },
-    StepDue(u64),
+}
+
+/// Timings of the live session, written when `OPENSKYDIVE_TRACE` names a file. They show
+/// where the time between a spoken word and the wheel goes on a real microphone.
+struct Trace {
+    file: File,
+    since: std::time::Instant,
+}
+
+fn note(trace: &mut Option<Trace>, what: fmt::Arguments<'_>) {
+    if let Some(trace) = trace {
+        let _ = std::io::Write::write_fmt(
+            &mut trace.file,
+            format_args!("{:>8} {what}\n", trace.since.elapsed().as_millis()),
+        );
+    }
 }
 
 struct Link {
@@ -123,8 +136,7 @@ enum Voice {
     },
 }
 
-/// The sampled pointer position. Valid for 90 seconds after it was last used, for one
-/// confirmed input action, or for spoken scroll steps while the user allows them.
+/// The sampled pointer position. Valid for 90 seconds, or for one confirmed input action.
 struct Held {
     id: String,
     /// Away while an action is using it on a blocking thread.
@@ -194,7 +206,8 @@ pub(crate) struct Workspace {
     voice: Voice,
     dictation: String,
     ear: live::Ear,
-    stepper: Stepper,
+    glide: Option<live::Glide>,
+    trace: Option<Trace>,
     running: Option<AbortHandle>,
     capture: Option<AbortHandle>,
     /// Source of the tags below. Zero means nothing is scheduled.
@@ -202,7 +215,6 @@ pub(crate) struct Workspace {
     pick_tag: u64,
     voice_tag: u64,
     annotation_tag: u64,
-    step_tag: u64,
     rendered: Option<View>,
 }
 
@@ -260,14 +272,19 @@ impl Workspace {
             voice: Voice::Off,
             dictation: String::new(),
             ear: live::Ear::default(),
-            stepper: Stepper::default(),
+            glide: None,
+            trace: std::env::var_os("OPENSKYDIVE_TRACE")
+                .and_then(|path| File::create(path).ok())
+                .map(|file| Trace {
+                    file,
+                    since: std::time::Instant::now(),
+                }),
             running: None,
             capture: None,
             serial: 0,
             pick_tag: 0,
             voice_tag: 0,
             annotation_tag: 0,
-            step_tag: 0,
             rendered: None,
         }
     }
@@ -326,7 +343,6 @@ impl Workspace {
             with_image: self.with_image,
             sharing: self.gate.sharing(),
             allows_input: self.gate.allows_input(),
-            allows_scroll: self.gate.allows_scroll(),
             pending: self.gate.pending().cloned(),
         }
     }
@@ -457,7 +473,7 @@ impl Workspace {
                             self.status = match mode {
                                 Mode::Dictation => format!("正在听写，再按 {} 停止", self.keys.voice),
                                 Mode::Live => {
-                                    "实时语音已开启。说「停」随时打断，其他内容进入草稿，说「发送」提交".into()
+                                    "实时语音已开启。指针放在要滚动的窗口上，说「向下滚动」「快一点」「停」".into()
                                 }
                             };
                         }
@@ -500,17 +516,7 @@ impl Workspace {
                 };
             }
             Msg::Settle(tag) => self.settle(tag),
-            Msg::Stepped {
-                step,
-                target,
-                native,
-                result,
-            } => self.stepped(step, &target, native, result),
-            Msg::StepDue(tag) => {
-                if tag == self.step_tag {
-                    self.pump();
-                }
-            }
+            Msg::Glided { tag, rest } => self.glided(tag, rest),
         }
         true
     }
@@ -537,12 +543,6 @@ impl Workspace {
             }
             Command::ToggleVoice => self.toggle_voice(Mode::Dictation),
             Command::ToggleLive => self.toggle_voice(Mode::Live),
-            Command::AllowScroll(yes) => {
-                self.gate.enable_scroll(yes);
-                if !yes {
-                    self.stepper.cancel();
-                }
-            }
             Command::Locale(locale) => self.locale = locale,
             Command::Capture(enabled) => {
                 self.clear_target();
@@ -606,8 +606,8 @@ impl Workspace {
     fn stop_voice(&mut self) {
         self.voice_tag = 0;
         self.voice = Voice::Off;
+        self.end_glide();
         self.ear = live::Ear::default();
-        self.stepper.cancel();
     }
 
     /// Starts the microphone in `mode`, or stops it when it already runs in that mode.
@@ -858,7 +858,6 @@ impl Workspace {
         abort(&mut self.capture);
         self.sampling = false;
         self.gate.stop();
-        self.stepper.cancel();
         self.target = None;
         self.dismiss();
         self.with_image = false;

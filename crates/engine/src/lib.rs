@@ -188,8 +188,6 @@ pub enum Command {
     ToggleVoice,
     /// Starts or ends the live voice session.
     ToggleLive,
-    /// Lets spoken scroll requests run on the current target without a confirmation each.
-    AllowScroll(bool),
     Locale(String),
     Capture(bool),
     IncludeTarget(bool),
@@ -255,7 +253,6 @@ pub struct View {
     pub with_image: bool,
     pub sharing: bool,
     pub allows_input: bool,
-    pub allows_scroll: bool,
     pub pending: Option<DesktopIntent>,
 }
 

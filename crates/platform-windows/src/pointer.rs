@@ -13,7 +13,10 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{IUIAutomation, IUIAutomationElement};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetCursorPos, WindowFromPoint};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetCursorPos, WHEEL_DELTA, WindowFromPoint};
 use windows::core::{Owned, PWSTR};
 
 use crate::{Windows, action, capture, com, uia};
@@ -24,6 +27,8 @@ const REGION_HEIGHT: f64 = 300.0;
 const BASE_DPI: f64 = 96.0;
 
 const CHANGED: &str = "目标已改变或无法核验，请重新取点";
+/// How far most applications move for one notch of the wheel, in pixels.
+const NOTCH_PIXELS: i32 = 100;
 
 /// The control that was under the pointer, with what is needed to recognize it again.
 struct Control {
@@ -170,6 +175,27 @@ impl Pointer for Windows {
             root,
             control,
         }))
+    }
+
+    fn wheel(&self, pixels: i32) -> Result<(), Failure> {
+        // A positive wheel delta moves the content back up, hence the sign.
+        let delta = -pixels * WHEEL_DELTA as i32 / NOTCH_PIXELS;
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    mouseData: delta as u32,
+                    dwFlags: MOUSEEVENTF_WHEEL,
+                    ..Default::default()
+                },
+            },
+        };
+        // SAFETY: one initialized input of the size passed.
+        if unsafe { SendInput(&[input], size_of::<INPUT>() as i32) } == 1 {
+            Ok(())
+        } else {
+            Err("系统未接受滚轮输入".into())
+        }
     }
 }
 

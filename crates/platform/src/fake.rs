@@ -2,7 +2,7 @@
 
 //! A scripted platform for offline tests. It never touches the screen, microphone or input.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use openskydive_core::Failure;
@@ -44,6 +44,7 @@ pub struct Fake {
     pub microphone: Mutex<Result<(), Failure>>,
     pub screen_capture: AtomicBool,
     pub accessibility: AtomicBool,
+    wheeled: AtomicI64,
     desk: Arc<Desk>,
     sink: Arc<Mutex<Option<Sink>>>,
 }
@@ -51,10 +52,6 @@ pub struct Fake {
 /// What sampled targets share with the test after they were handed to the engine.
 struct Desk {
     inputs: Mutex<Vec<String>>,
-    /// How many more scroll steps move the content before it reaches its end.
-    room: AtomicUsize,
-    /// The window moved or closed after sampling, so every action is refused.
-    gone: AtomicBool,
 }
 
 impl Default for Fake {
@@ -67,9 +64,8 @@ impl Default for Fake {
             accessibility: AtomicBool::new(true),
             desk: Arc::new(Desk {
                 inputs: Mutex::default(),
-                room: AtomicUsize::new(usize::MAX),
-                gone: AtomicBool::new(false),
             }),
+            wheeled: AtomicI64::new(0),
             sink: Arc::default(),
         }
     }
@@ -90,14 +86,9 @@ impl Fake {
         self.desk.inputs.lock().unwrap().clone()
     }
 
-    /// Lets only this many more scroll steps move the content.
-    pub fn leave_room(&self, steps: usize) {
-        self.desk.room.store(steps, Ordering::Relaxed);
-    }
-
-    /// Makes sampled targets refuse every action, as after their window moved.
-    pub fn move_away(&self) {
-        self.desk.gone.store(true, Ordering::Relaxed);
+    /// How far the wheel has turned in all, in pixels. Positive is towards the end.
+    pub fn wheeled(&self) -> i64 {
+        self.wheeled.load(Ordering::Relaxed)
     }
 
     /// Whether dictation holds the microphone.
@@ -130,6 +121,11 @@ impl Pointer for Fake {
             desk: self.desk.clone(),
         }))
     }
+
+    fn wheel(&self, pixels: i32) -> Result<(), Failure> {
+        self.wheeled.fetch_add(i64::from(pixels), Ordering::Relaxed);
+        Ok(())
+    }
 }
 
 impl Target for FakeTarget {
@@ -151,21 +147,7 @@ impl Target for FakeTarget {
     }
 
     fn perform(&self, input: Input<'_>) -> Result<Performed, Failure> {
-        if self.desk.gone.load(Ordering::Relaxed) {
-            return Err("目标已改变或无法核验，请重新取点".into());
-        }
-        let mut performed = self.spot.outcome.clone()?;
-        if matches!(input, Input::ScrollUp | Input::ScrollDown) {
-            let room = &self.desk.room;
-            let moved = room
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1))
-                .is_ok();
-            performed = if moved {
-                Performed::Observed
-            } else {
-                Performed::Accepted
-            };
-        }
+        let performed = self.spot.outcome.clone()?;
         self.desk.inputs.lock().unwrap().push(match input {
             Input::Click => "click".into(),
             Input::Type(text) => format!("type:{text}"),

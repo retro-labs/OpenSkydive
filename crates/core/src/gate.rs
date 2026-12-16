@@ -8,7 +8,6 @@ pub struct DesktopGate {
     target: Option<String>,
     pending: Option<DesktopIntent>,
     allows_input: bool,
-    allows_scroll: bool,
     channel: Option<String>,
     sharing: bool,
 }
@@ -28,15 +27,6 @@ impl DesktopGate {
 
     pub fn sharing(&self) -> bool {
         self.sharing
-    }
-
-    /// Whether spoken scroll requests may run on this target without a confirmation each.
-    pub fn allows_scroll(&self) -> bool {
-        self.allows_scroll
-    }
-
-    pub fn enable_scroll(&mut self, yes: bool) {
-        self.allows_scroll = yes && self.target.is_some();
     }
 
     pub fn bind(&mut self, id: &str) {

@@ -72,7 +72,6 @@ async function renderTarget(target) {
   $('share').textContent = view.sharing ? '撤销 MCP 共享' : '共享给 MCP'
   $('share').disabled = view.sampling
   $('allow-input').checked = view.allowsInput
-  $('allow-scroll').checked = view.allowsScroll
   $('manual').hidden = !view.allowsInput || !!view.pending
   if (target.hasImage && shownImage !== target.id) {
     shownImage = target.id
@@ -244,7 +243,6 @@ $('include-target').onchange = event => command('includeTarget', event.target.ch
 $('with-image').onchange = event => command('withImage', event.target.checked)
 $('share').onclick = () => command('toggleShare')
 $('allow-input').onchange = event => command('allowInput', event.target.checked)
-$('allow-scroll').onchange = event => command('allowScroll', event.target.checked)
 $('manual-action').onchange = () => {
   const typing = $('manual-action').value === 'type'
   $('manual-text').hidden = !typing

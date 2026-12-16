@@ -1,28 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The live voice session: the microphone stays open, a voice pauses whatever is moving at
-//! once, and the words decide afterwards whether to stop, correct, scroll, send or draft.
+//! The live voice session: the microphone stays open and spoken commands turn the wheel over
+//! whatever is under the pointer.
+//!
+//! A voice holds the wheel at once, long before any words arrive. Every transcript is read
+//! as it comes and the wheel follows it straight away, also in the middle of a sentence, and
+//! changes course when later words say otherwise. Silence then settles what cannot be taken
+//! back: stopping the agent's request, sending the draft, keeping words for it.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
-use openskydive_core::speech::{Spoken, Utterance, ends_sentence, interpret};
-use openskydive_core::{DesktopAction, DesktopIntent, Failure, Progress, Step};
-use openskydive_platform::{Input, Performed, Target};
-use tokio::task::spawn_blocking;
-use tokio::time::{Instant, sleep, sleep_until};
+use openskydive_core::Failure;
+use openskydive_core::speech::{Span, Spoken, Utterance, ends_sentence, interpret};
+use openskydive_platform::Pointer;
+use tokio::task::AbortHandle;
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
 
-use super::{Msg, TARGET_LIFETIME, Workspace, abort};
+use super::{Msg, Workspace, abort, note};
 
-/// How long a command must stand unchanged in silence before it runs. Recognizers deliver
-/// words well after they were spoken, so a shorter wait acts on half a sentence: 停止 before
-/// 按钮在哪 arrives. Measured against recorded transcripts, not yet against a microphone.
+/// How long a command must stand unchanged in silence before its words are spent and a stop
+/// reaches the agent's request. Recognizers deliver words well after they were spoken, so a
+/// shorter wait settles half a sentence: 停止 before 按钮在哪 arrives. The wheel does not
+/// wait for this.
 const COMMAND_HOLD: Duration = Duration::from_millis(400);
 /// How long other words must stand before they count as a finished utterance.
 const SETTLE: Duration = Duration::from_millis(1200);
-/// The gap between scroll steps, in which a voice can still hold back the next one.
-const STEP_INTERVAL: Duration = Duration::from_millis(120);
+/// How often the wheel turns.
+const TICK: Duration = Duration::from_millis(16);
+/// Pixels per second at each pace.
+const PACES: [i32; 5] = [220, 520, 1100, 2200, 4000];
+/// The pace an ongoing run starts at until the user asks for another.
+const USUAL_PACE: usize = 1;
+/// Pace and distance of a short run and of a page.
+const SHORT: (usize, f64) = (2, 240.0);
+const PAGE: (usize, f64) = (3, 800.0);
+/// The share of the gap to the wanted speed that one tick closes, so a run eases in.
+const EASE: f64 = 0.2;
+/// An ongoing run ends by itself after turning this long.
+const LONGEST: Duration = Duration::from_secs(60);
+/// A stop this soon after the wheel last turned is about the wheel, not the agent's request.
+const RECENT: Duration = Duration::from_secs(2);
 
-/// What the live session has heard and not yet decided on.
+/// What the live session has heard and not yet settled.
 #[derive(Default)]
 pub(super) struct Ear {
     speaking: bool,
@@ -36,6 +57,14 @@ pub(super) struct Ear {
     /// Words kept for the draft.
     drafted: String,
     tag: u64,
+    /// The command in the words still open that the wheel already follows, with its place.
+    acted: Option<(Spoken, usize)>,
+    /// The wheel was turning when these words began, or they turned it.
+    about_wheel: bool,
+    /// When a run last ended.
+    rested: Option<Instant>,
+    /// The pace the user last asked for.
+    pace: Option<usize>,
 }
 
 impl Ear {
@@ -44,12 +73,80 @@ impl Ear {
     }
 }
 
-fn title(action: DesktopAction) -> &'static str {
-    if action == DesktopAction::ScrollUp {
-        "向上滚动"
-    } else {
-        "向下滚动"
+/// One run of the wheel. Its task turns the wheel at `speed` until it ends or is aborted.
+pub(super) struct Glide {
+    /// Signed pixels per second, positive towards the end of the content. Zero while held.
+    speed: Arc<AtomicI32>,
+    down: bool,
+    pace: usize,
+    ongoing: bool,
+    /// Someone is talking and the words have not said to go on.
+    held_by_voice: bool,
+    /// A spoken stop that silence has not settled yet.
+    held_by_word: bool,
+    task: AbortHandle,
+    tag: u64,
+}
+
+impl Glide {
+    fn apply(&self) {
+        let pace = if self.held_by_voice || self.held_by_word {
+            0
+        } else {
+            PACES[self.pace]
+        };
+        self.speed
+            .store(if self.down { pace } else { -pace }, Ordering::Relaxed);
     }
+
+    fn release(&mut self) {
+        self.held_by_voice = false;
+        self.held_by_word = false;
+        self.apply();
+    }
+}
+
+/// How a run ended by itself.
+pub(crate) enum Rest {
+    /// It went as far as asked.
+    Reached,
+    /// Nobody stopped it for [`LONGEST`].
+    Tired,
+}
+
+/// Turns the wheel every tick at whatever `speed` says, easing towards it.
+async fn turn(pointer: Arc<dyn Pointer>, speed: Arc<AtomicI32>, reach: Option<f64>) -> Result<Rest, Failure> {
+    let mut ticks = interval(TICK);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let (mut current, mut owed, mut gone, mut turned) = (0.0, 0.0, 0.0, Duration::ZERO);
+    loop {
+        ticks.tick().await;
+        let wanted = f64::from(speed.load(Ordering::Relaxed));
+        if wanted == 0.0 {
+            // A hold stops dead. Easing out would keep moving after the user said stop.
+            current = 0.0;
+            continue;
+        }
+        current += (wanted - current) * EASE;
+        owed += current * TICK.as_secs_f64();
+        let pixels = owed.trunc();
+        if pixels != 0.0 {
+            owed -= pixels;
+            pointer.wheel(pixels as i32)?;
+            gone += pixels.abs();
+        }
+        turned += TICK;
+        if reach.is_some_and(|reach| gone >= reach) {
+            return Ok(Rest::Reached);
+        }
+        if turned >= LONGEST {
+            return Ok(Rest::Tired);
+        }
+    }
+}
+
+fn title(down: bool) -> &'static str {
+    if down { "向下滚动" } else { "向上滚动" }
 }
 
 /// Length in bytes of what two strings share from the start.
@@ -62,13 +159,16 @@ fn shared_prefix(a: &str, b: &str) -> usize {
 
 impl Workspace {
     pub(super) fn voice_changed(&mut self, speaking: bool) {
+        note(&mut self.trace, format_args!("voice {speaking}"));
         self.ear.speaking = speaking;
         if speaking {
             self.ear.spoke = true;
             self.ear.tag = 0;
-            // Nothing new moves while someone talks. A step already under way finishes.
-            self.stepper.pause();
-            if self.stepper.held() {
+            // Nothing moves while someone talks, until the words say to go on.
+            if let Some(glide) = &mut self.glide {
+                glide.held_by_voice = true;
+                glide.apply();
+                self.ear.about_wheel = true;
                 self.status = "听到说话，滚动已暂停".into();
             }
         } else {
@@ -78,6 +178,7 @@ impl Workspace {
     }
 
     pub(super) fn transcribed(&mut self, text: String) {
+        note(&mut self.trace, format_args!("text {text}"));
         let ear = &mut self.ear;
         if !text.starts_with(&ear.whole[..ear.consumed]) {
             // The recognizer rewrote what was already decided on. After new speech it has
@@ -115,13 +216,15 @@ impl Workspace {
         }
     }
 
-    /// Decides on what was heard once it has stood long enough, or sets a timer for then.
+    /// Lets the wheel follow the words so far, then settles them once they have stood long
+    /// enough in silence, or sets a timer for then.
     fn weigh(&mut self) {
+        let heard = interpret(self.ear.pending());
+        self.follow(&heard);
         let (false, Some(since)) = (self.ear.speaking, self.ear.quiet_since) else {
             return;
         };
         let pending = self.ear.pending();
-        let heard = interpret(pending);
         let hold = if ends_sentence(pending) {
             Duration::ZERO
         } else if heard.decisive() || pending.trim().is_empty() {
@@ -142,22 +245,85 @@ impl Workspace {
         }
     }
 
+    /// Moves the wheel as the words still open ask, without waiting for them to end. Only
+    /// a change in what they ask for does anything, so a growing transcript does not start
+    /// the same run twice, and a command said again counts again.
+    fn follow(&mut self, heard: &Utterance) {
+        let now = match heard.spoken {
+            Spoken::Stop | Spoken::Continue | Spoken::Scroll { .. } | Spoken::Faster | Spoken::Slower => {
+                Some((heard.spoken.clone(), heard.at))
+            }
+            Spoken::Nothing if heard.withdraws => Some((Spoken::Nothing, heard.at)),
+            _ => None,
+        };
+        if now == self.ear.acted {
+            return;
+        }
+        note(&mut self.trace, format_args!("wheel {now:?}"));
+        let before = std::mem::replace(&mut self.ear.acted, now);
+        match self.ear.acted.as_ref().map(|(spoken, _)| spoken.clone()) {
+            Some(Spoken::Scroll { down, span }) => self.glide(down, span),
+            Some(Spoken::Stop) => {
+                if let Some(glide) = &mut self.glide {
+                    glide.held_by_word = true;
+                    glide.apply();
+                    self.status = "已停下".into();
+                }
+            }
+            Some(Spoken::Continue) => {
+                if let Some(glide) = &mut self.glide {
+                    glide.release();
+                    self.status = format!("继续{}", title(glide.down));
+                }
+            }
+            Some(Spoken::Faster) => self.pace(1),
+            Some(Spoken::Slower) => self.pace(-1),
+            // A correction or a negated command.
+            Some(_) => {
+                if self.end_glide() {
+                    self.status = "已取消滚动".into();
+                }
+            }
+            // More words made a sentence of what sounded like a command.
+            None => match before {
+                Some((Spoken::Scroll { .. }, _)) => {
+                    self.end_glide();
+                }
+                Some((Spoken::Stop, _)) => {
+                    if let Some(glide) = &mut self.glide {
+                        glide.held_by_word = false;
+                        glide.apply();
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+
     fn decide(&mut self, heard: Utterance) {
+        note(&mut self.trace, format_args!("settle {:?}", heard.spoken));
         let ear = &mut self.ear;
+        let about_wheel = ear.about_wheel || ear.rested.is_some_and(|at| at.elapsed() < RECENT);
         ear.consumed = ear.whole.len();
         ear.spoke = false;
         ear.quiet_since = None;
         ear.tag = 0;
+        ear.acted = None;
+        ear.about_wheel = false;
         if heard.withdraws {
             self.gate.reject();
-            if self.stepper.cancel() {
-                self.status = "已取消滚动".into();
-            }
         }
         match heard.spoken {
-            Spoken::Nothing | Spoken::Continue => {}
-            Spoken::Stop => self.halt(),
-            Spoken::Scroll { down, steps } => self.say_scroll(down, steps),
+            // The wheel already followed these.
+            Spoken::Nothing | Spoken::Continue | Spoken::Scroll { .. } | Spoken::Faster | Spoken::Slower => {}
+            Spoken::Stop => {
+                // The first stop is for what the user watches move. The request goes on.
+                if self.end_glide() || about_wheel {
+                    self.status = "已停止滚动，仍在聆听".into();
+                } else {
+                    self.halt();
+                }
+            }
             Spoken::Send => self.shell.send_draft(),
             Spoken::Text(words) => {
                 let drafted = &mut self.ear.drafted;
@@ -170,114 +336,95 @@ impl Workspace {
             }
         }
         self.show_heard();
-        self.stepper.resume();
-        self.pump();
+        // Words that did not stop the wheel leave it running: someone talking nearby, or
+        // the user dictating, is no reason to lose the place.
+        if let Some(glide) = &mut self.glide {
+            glide.held_by_voice = false;
+            glide.apply();
+        }
     }
 
-    /// A spoken stop: ends what is running and keeps listening on the same target.
+    /// A spoken stop with nothing moving: ends the request and keeps listening.
     fn halt(&mut self) {
         let active = self.active().is_some();
         self.session.stop();
         abort(&mut self.running);
-        self.stepper.cancel();
         self.gate.reject();
         self.dismiss();
         self.stopped(active, "已停止，仍在聆听");
     }
 
-    fn say_scroll(&mut self, down: bool, steps: u8) {
-        let action = if down {
-            DesktopAction::ScrollDown
-        } else {
-            DesktopAction::ScrollUp
-        };
-        let Some(target) = self.target.as_ref().filter(|target| !target.expired()) else {
-            self.status = "请先取点，再说滚动方向".into();
+    /// Starts a run in place of any other.
+    fn glide(&mut self, down: bool, span: Span) {
+        if !self.platform.permissions.accessibility(true) {
+            self.status = "滚动需要辅助功能权限，请为 OpenSkydive 开启后再说一次".into();
             return;
-        };
-        if self.gate.allows_scroll() {
-            self.stepper.start(action, steps);
-            self.status = format!("{}，最多 {steps} 步", title(action));
-        } else {
-            // Without the standing permission a spoken scroll is one more proposal to review.
-            let intent = DesktopIntent::new(target.id.clone(), action);
-            if self.propose(&intent).is_err() {
-                self.status = "语音滚动未开启。取点后打开「语音滚动」，或开启单步操作逐次确认".into();
-            }
         }
-    }
-
-    /// Sends the next scroll step if one is due and the target is free.
-    pub(super) fn pump(&mut self) {
-        let Some(held) = self.target.as_mut().filter(|held| !held.expired()) else {
-            self.stepper.cancel();
-            return;
+        self.end_glide();
+        let (pace, reach) = match span {
+            Span::Short => (SHORT.0, Some(SHORT.1)),
+            Span::Page => (PAGE.0, Some(PAGE.1)),
+            Span::Ongoing => (self.ear.pace.unwrap_or(USUAL_PACE), None),
         };
-        let Some(native) = held.native.take() else { return };
-        let Some(step) = self.stepper.take() else {
-            held.native = Some(native);
-            return;
-        };
-        let target = held.id.clone();
-        let input = if step.action == DesktopAction::ScrollUp {
-            Input::ScrollUp
-        } else {
-            Input::ScrollDown
-        };
-        let work = spawn_blocking(move || {
-            let result = native.perform(input);
-            (native, result)
-        });
-        self.spawn(async move {
-            let (native, result) = match work.await {
-                Ok((native, result)) => (Some(native), result),
-                Err(_) => (None, Err(Failure::from("操作未完成"))),
-            };
-            Msg::Stepped {
-                step,
-                target,
-                native,
-                result,
+        let speed = Arc::new(AtomicI32::new(0));
+        let tag = self.tag();
+        let turning = turn(self.platform.pointer.clone(), speed.clone(), reach);
+        let task = self.spawn(async move {
+            Msg::Glided {
+                tag,
+                rest: turning.await,
             }
         });
+        let glide = Glide {
+            speed,
+            down,
+            pace,
+            ongoing: reach.is_none(),
+            held_by_voice: false,
+            held_by_word: false,
+            task,
+            tag,
+        };
+        glide.apply();
+        self.glide = Some(glide);
+        self.ear.about_wheel = true;
+        self.status = if reach.is_none() {
+            format!("{}中，说「停」停下，「快一点」「慢一点」调速", title(down))
+        } else {
+            title(down).into()
+        };
     }
 
-    pub(super) fn stepped(
-        &mut self,
-        step: Step,
-        target: &str,
-        native: Option<Box<dyn Target>>,
-        result: Result<Performed, Failure>,
-    ) {
-        if let (Some(held), Some(native)) = (self.target.as_mut().filter(|held| held.id == target), native) {
-            held.native = Some(native);
-            // A target in use does not expire under the user.
-            held.expires = Instant::now() + TARGET_LIFETIME;
-            let id = held.id.clone();
-            self.spawn(async move {
-                sleep(TARGET_LIFETIME).await;
-                Msg::Expired(id)
-            });
+    fn pace(&mut self, step: isize) {
+        let Some(glide) = &mut self.glide else { return };
+        glide.pace = glide.pace.saturating_add_signed(step).min(PACES.len() - 1);
+        glide.release();
+        if glide.ongoing {
+            self.ear.pace = Some(glide.pace);
         }
-        let name = title(step.action);
-        match self.stepper.finish(step, matches!(result, Ok(Performed::Observed))) {
-            // Stopped or replaced while this step was under way. Whoever did that reported it.
-            Progress::Stale => {}
-            Progress::More => {
-                let tag = self.tag();
-                self.step_tag = tag;
-                self.spawn(async move {
-                    sleep(STEP_INTERVAL).await;
-                    Msg::StepDue(tag)
-                });
-            }
-            Progress::Done(steps) => self.status = format!("已{name} {steps} 步"),
-            Progress::Halted(steps) => {
-                self.status = match result {
-                    Err(failure) => failure.0,
-                    Ok(_) => format!("{name} {steps} 步后位置不再变化，已停下"),
-                }
-            }
-        }
+        self.status = format!("{}，速度 {}/{}", title(glide.down), glide.pace + 1, PACES.len());
+    }
+
+    /// Ends the run. Returns whether one was under way.
+    pub(super) fn end_glide(&mut self) -> bool {
+        let Some(glide) = self.glide.take() else {
+            return false;
+        };
+        glide.task.abort();
+        self.ear.rested = Some(Instant::now());
+        true
+    }
+
+    /// A run ended by itself.
+    pub(super) fn glided(&mut self, tag: u64, rest: Result<Rest, Failure>) {
+        let Some(glide) = self.glide.take_if(|glide| glide.tag == tag) else {
+            return;
+        };
+        self.ear.rested = Some(Instant::now());
+        self.status = match rest {
+            Ok(Rest::Reached) => format!("已{}", title(glide.down)),
+            Ok(Rest::Tired) => "已连续滚动 1 分钟，自动停下".into(),
+            Err(failure) => failure.0,
+        };
     }
 }
