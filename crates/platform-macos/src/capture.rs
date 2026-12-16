@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Region screenshots through ScreenCaptureKit, delivered as JPEG.
+//! Screenshots of a display or a part of it through ScreenCaptureKit, delivered as JPEG.
 
 use std::sync::Arc;
 
@@ -23,11 +23,35 @@ use crate::oneshot::{self, Sender};
 
 type Shot = Result<Vec<u8>, Failure>;
 
+/// What the picture looks like, independent of what it shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Output {
+    /// Size in pixels.
+    pub width: usize,
+    pub height: usize,
+    pub cursor: bool,
+    /// JPEG quality, 0.0..=1.0.
+    pub quality: f64,
+}
+
+/// The pixel size of a display of `width` x `height` points whose longer side is at most `edge`
+/// pixels: the aspect ratio is kept, nothing is scaled up and no side drops below one pixel.
+pub(crate) fn fit(width: f64, height: f64, edge: u32) -> (usize, usize) {
+    let longer = width.max(height);
+    let scale = if longer > f64::from(edge) {
+        f64::from(edge) / longer
+    } else {
+        1.0
+    };
+    let side = |points: f64| ((points * scale).round() as usize).max(1);
+    (side(width), side(height))
+}
+
 /// Captures `rect` (global points) of a display without this application's windows.
-pub(crate) fn capture(display: CGDirectDisplayID, rect: CGRect) -> BoxFuture<'static, Shot> {
+pub(crate) fn capture(display: CGDirectDisplayID, rect: CGRect, output: Output) -> BoxFuture<'static, Shot> {
     Box::pin(async move {
         let (tx, rx) = oneshot::channel();
-        find_content(display, rect, Arc::new(tx));
+        find_content(display, rect, output, Arc::new(tx));
         // Without a result the system dropped the completion handler, which it does not do on success.
         rx.await.unwrap_or_else(|| Err("截图失败，请检查屏幕录制权限".into()))
     })
@@ -40,11 +64,11 @@ fn failed(reason: Option<String>) -> Failure {
     ))
 }
 
-fn find_content(display: CGDirectDisplayID, rect: CGRect, tx: Arc<Sender<Shot>>) {
+fn find_content(display: CGDirectDisplayID, rect: CGRect, output: Output, tx: Arc<Sender<Shot>>) {
     let handler = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
         // SAFETY: the system passes null or a live object for the duration of the call.
         match unsafe { content.as_ref() } {
-            Some(content) => shoot(content, display, rect, &tx),
+            Some(content) => shoot(content, display, rect, output, &tx),
             // SAFETY: as above.
             None => tx.send(Err(failed(unsafe { describe(error) }))),
         }
@@ -58,7 +82,13 @@ fn find_content(display: CGDirectDisplayID, rect: CGRect, tx: Arc<Sender<Shot>>)
 }
 
 /// Runs inside the content completion handler so that no Objective-C object crosses an await.
-fn shoot(content: &SCShareableContent, display: CGDirectDisplayID, rect: CGRect, tx: &Arc<Sender<Shot>>) {
+fn shoot(
+    content: &SCShareableContent,
+    display: CGDirectDisplayID,
+    rect: CGRect,
+    output: Output,
+    tx: &Arc<Sender<Shot>>,
+) {
     // SAFETY: plain property reads on live objects.
     let screen = unsafe { content.displays() }
         .iter()
@@ -92,16 +122,16 @@ fn shoot(content: &SCShareableContent, display: CGDirectDisplayID, rect: CGRect,
             CGPoint::new(rect.origin.x - origin.x, rect.origin.y - origin.y),
             rect.size,
         ));
-        config.setWidth(rect.size.width as usize * 2);
-        config.setHeight(rect.size.height as usize * 2);
-        config.setShowsCursor(false);
+        config.setWidth(output.width);
+        config.setHeight(output.height);
+        config.setShowsCursor(output.cursor);
         config
     };
     let tx = tx.clone();
     let handler = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
         // SAFETY: the system passes null or a live image for the duration of the call.
         match unsafe { image.as_ref() } {
-            Some(image) => tx.send(jpeg(image)),
+            Some(image) => tx.send(jpeg(image, output.quality)),
             // SAFETY: as above.
             None => tx.send(Err(failed(unsafe { describe(error) }))),
         }
@@ -112,9 +142,9 @@ fn shoot(content: &SCShareableContent, display: CGDirectDisplayID, rect: CGRect,
     }
 }
 
-fn jpeg(image: &CGImage) -> Shot {
+fn jpeg(image: &CGImage, quality: f64) -> Shot {
     let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), image);
-    let quality = NSNumber::new_f64(0.8);
+    let quality = NSNumber::new_f64(quality);
     let value: &AnyObject = &quality;
     // SAFETY: a constant exported by AppKit.
     let key = unsafe { NSImageCompressionFactor };
@@ -122,4 +152,58 @@ fn jpeg(image: &CGImage) -> Shot {
     // SAFETY: the properties are the documented `NSImageCompressionFactor` number.
     let data = unsafe { bitmap.representationUsingType_properties(NSBitmapImageFileType::JPEG, &properties) };
     data.map(|data| data.to_vec()).ok_or_else(|| "截图编码失败".into())
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::future::Future;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::thread::{self, Thread};
+
+    struct Unpark(Thread);
+
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    /// Runs a future on the calling thread; the real-device probes need no executor beyond this.
+    pub(crate) fn block_on<T>(future: impl Future<Output = T>) -> T {
+        let mut future = std::pin::pin!(future);
+        let waker = Waker::from(Arc::new(Unpark(thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        loop {
+            if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+                return value;
+            }
+            thread::park();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    #[test]
+    fn displays_shrink_to_the_edge_and_keep_their_shape() {
+        assert_eq!(fit(1512.0, 982.0, 1280), (1280, 831));
+        assert_eq!(fit(982.0, 1512.0, 1280), (831, 1280));
+        assert_eq!(fit(2560.0, 1440.0, 1280), (1280, 720));
+    }
+
+    #[test]
+    fn displays_are_never_scaled_up() {
+        assert_eq!(fit(800.0, 600.0, 1280), (800, 600));
+        assert_eq!(fit(1280.0, 720.0, 1280), (1280, 720));
+    }
+
+    #[test]
+    fn no_side_drops_below_one_pixel() {
+        assert_eq!(fit(1920.0, 1080.0, 1), (1, 1));
+        assert_eq!(fit(1920.0, 1080.0, 4), (4, 2));
+        assert_eq!(fit(1000.0, 10.0, 20), (20, 1));
+    }
 }

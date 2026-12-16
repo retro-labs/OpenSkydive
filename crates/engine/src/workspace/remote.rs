@@ -1,0 +1,703 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The live voice session on a realtime model service, for users who chose one.
+//!
+//! The microphone and pictures of the display go to the service. It answers with words and
+//! with calls for the tools below, which are things the engine already does: turn the wheel,
+//! mark a place, put one action before the user for review, hand a task to the agent. A voice
+//! still holds the wheel at once on this machine, because the service needs about a second
+//! to say stop.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
+use std::time::Duration;
+
+use openskydive_core::speech::{Span, Spoken, interpret};
+use openskydive_core::{DesktopAction, DesktopIntent, Failure};
+use openskydive_platform::{Frame, Point, Rect, Sound};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::task::AbortHandle;
+use tokio::time::{Instant, sleep};
+
+use super::{Msg, Workspace, note};
+use crate::{Line, RealtimeAccess, Said, Setup, Tool};
+
+/// Longer side of the pictures the service gets, in pixels.
+const EDGE: u32 = 1280;
+/// How often the display is looked at while something is going on.
+const GLANCE: Duration = Duration::from_secs(1);
+/// Every how many glances it is looked at when nothing is.
+const IDLE_GLANCES: u64 = 4;
+/// How long after a voice something still counts as going on.
+const ATTENTIVE: Duration = Duration::from_secs(10);
+/// A wheel that a voice held turns again this long after the voice stopped, unless the
+/// model said otherwise before.
+const RESUME: Duration = Duration::from_secs(3);
+/// How many looks may fail in a row before the session goes on without pictures.
+const BLIND_AFTER: u32 = 3;
+/// Places in a picture are given on this scale in both directions.
+const SCALE: f64 = 1000.0;
+/// Code points of a label on screen, as the protocol allows.
+const LABEL_LIMIT: usize = 60;
+/// Code points of the model's reply that the status line shows.
+const REPLY_LIMIT: usize = 120;
+
+pub(super) struct Call {
+    line: Arc<dyn Line>,
+    /// The start of the microphone. While the system still asks the user for permission it
+    /// holds the line too, so it is given up with the call.
+    microphone: AbortHandle,
+    /// Whether pictures of the display go to the service.
+    pub(super) sees: bool,
+    /// The part of the desktop in the picture it got last.
+    seen: Option<Rect>,
+    /// What that picture hashed to. An unchanged display is not sent again.
+    shown: Option<u64>,
+    looking: bool,
+    failed_looks: u32,
+    glances: u64,
+    speaking: bool,
+    voiced: Option<Instant>,
+    /// The timer that lets a held wheel turn again. Zero when none runs.
+    resume_tag: u64,
+    /// The call that the wheel's run came from.
+    wheel: Option<String>,
+    /// The call that the action under review came from, and its target.
+    proposal: Option<(String, String)>,
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        self.microphone.abort();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Direction {
+    Up,
+    Down,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Amount {
+    Little,
+    Page,
+    #[default]
+    Continuous,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Change {
+    Faster,
+    Slower,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Step {
+    Click,
+    Type,
+}
+
+/// A call from the model, by tool name.
+#[derive(Deserialize)]
+#[serde(tag = "name", content = "arguments", rename_all = "snake_case")]
+enum Wish {
+    Scroll {
+        direction: Direction,
+        #[serde(default)]
+        amount: Amount,
+    },
+    StopScroll {},
+    ScrollSpeed {
+        change: Change,
+    },
+    Show {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        label: String,
+    },
+    Propose {
+        x: f64,
+        y: f64,
+        action: Step,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        label: String,
+    },
+    AskAgent {
+        text: String,
+    },
+    StopAgent {},
+}
+
+fn place() -> Value {
+    json!({ "type": "integer", "description": "截图上的位置，0 到 1000。左上角是 (0,0)，右下角是 (1000,1000)" })
+}
+
+/// What the model may ask for. It only gets tools that can work in this session.
+fn tools(sees: bool, acts: bool, agent: bool) -> Vec<Tool> {
+    let mut tools = vec![
+        Tool {
+            name: "scroll",
+            description: "转动鼠标指针所在窗口的滚轮。continuous 一直滚到用户说停，little 滚一小段，page 滚一页。",
+            parameters: Some(json!({
+                "type": "object",
+                "properties": {
+                    "direction": { "type": "string", "enum": ["up", "down"] },
+                    "amount": { "type": "string", "enum": ["little", "page", "continuous"] }
+                },
+                "required": ["direction", "amount"]
+            })),
+        },
+        Tool {
+            name: "stop_scroll",
+            description: "停下正在进行的滚动。",
+            parameters: None,
+        },
+        Tool {
+            name: "scroll_speed",
+            description: "让正在进行的滚动快一档或慢一档。",
+            parameters: Some(json!({
+                "type": "object",
+                "properties": { "change": { "type": "string", "enum": ["faster", "slower"] } },
+                "required": ["change"]
+            })),
+        },
+    ];
+    if sees {
+        tools.push(Tool {
+            name: "show",
+            description: "在用户的屏幕上圈出一个位置并配上简短的文字，只给用户看，不做任何操作。",
+            parameters: Some(json!({
+                "type": "object",
+                "properties": { "x": place(), "y": place(), "label": { "type": "string" } },
+                "required": ["x", "y", "label"]
+            })),
+        });
+    }
+    if sees && acts {
+        tools.push(Tool {
+            name: "propose",
+            description: "对屏幕上的一个控件提出点击或输入文字。不会立刻执行：用户在 OpenSkydive 窗口里确认后才执行一次。",
+            parameters: Some(json!({
+                "type": "object",
+                "properties": {
+                    "x": place(),
+                    "y": place(),
+                    "action": { "type": "string", "enum": ["click", "type"] },
+                    "text": { "type": "string", "description": "action 为 type 时要输入的文字" },
+                    "label": { "type": "string", "description": "这个控件是什么" }
+                },
+                "required": ["x", "y", "action", "label"]
+            })),
+        });
+    }
+    if agent {
+        tools.push(Tool {
+            name: "ask_agent",
+            description: "把需要多步完成的任务交给用户已连接的 Agent，text 是完整的任务描述。",
+            parameters: Some(json!({
+                "type": "object",
+                "properties": { "text": { "type": "string" } },
+                "required": ["text"]
+            })),
+        });
+        tools.push(Tool {
+            name: "stop_agent",
+            description: "停止 Agent 正在处理的请求。",
+            parameters: None,
+        });
+    }
+    tools
+}
+
+fn instructions(sees: bool, acts: bool, agent: bool) -> String {
+    let mut text = String::from(
+        "你是 OpenSkydive 的实时语音助手，运行在用户的电脑上，能实时听到用户说话。\n\
+         用户让你操作电脑时立刻调用工具，不要先口头确认。话说到一半意思已经清楚时就可以动手。\n\
+         口头回复用用户说的语言，一句话以内。不是对你说的话、没听清的话不要回应。\n\
+         用户说「向下滚」「继续往下」时调用 scroll 并用 continuous，说「往下一点」用 little，说「翻一页」用 page。\
+         用户说「停」「好了」「够了」时立刻调用 stop_scroll。说「快一点」「慢一点」时调用 scroll_speed。\n",
+    );
+    text.push_str(if sees {
+        "你每隔一会儿收到一张用户屏幕的截图，最新的一张就是当前画面，画面里的箭头是鼠标指针。\
+         用户问「在哪」「哪个是」时用 show 圈出来。不要念坐标，不要说画面里没有的东西。\n"
+    } else {
+        "你看不到用户的屏幕。用户问到屏幕上的内容时，请他先在系统设置里允许 OpenSkydive 录制屏幕。\n"
+    });
+    if sees && acts {
+        text.push_str(
+            "用户让你点击或输入时调用 propose。它只是把这一步交给用户确认，提出后告诉用户去确认，确认前不要再提。\n",
+        );
+    } else {
+        text.push_str("你不能点击或输入。用户提出这类要求时，告诉他可以在设置里允许。\n");
+    }
+    if agent {
+        text.push_str(
+            "需要多步完成、读写文件或查资料的任务，用 ask_agent 原样交给 Agent。用户要它停下时调用 stop_agent。\n",
+        );
+    }
+    text.push_str("工具返回 error 时，用一句话把原因告诉用户。");
+    text
+}
+
+/// The first `limit` code points.
+fn clip(text: &str, limit: usize) -> String {
+    text.trim().chars().take(limit).collect()
+}
+
+/// A reply as one short line. `None` when nothing is left of it.
+fn brief(reply: &str) -> Option<String> {
+    let line = reply.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then(|| clip(&line, REPLY_LIMIT))
+}
+
+impl Workspace {
+    /// Chooses what the live voice session runs on. A session that is on ends first.
+    pub(super) fn choose(&mut self, access: Option<RealtimeAccess>) {
+        if self.live() {
+            self.stop_voice();
+        }
+        match access {
+            Some(access) if access.key.trim().is_empty() => {
+                self.remote = None;
+                self.status = "没有填写 API 密钥，实时语音仍使用本机口令".into();
+            }
+            Some(access) => {
+                self.status = format!(
+                    "实时语音将使用 {}，开启期间会把声音和屏幕画面发送给它",
+                    access.provider.title()
+                );
+                self.remote = Some(access);
+            }
+            None => {
+                self.remote = None;
+                self.status = "实时语音使用本机口令，不联网".into();
+            }
+        }
+    }
+
+    /// Calls the chosen service. The microphone opens once it has answered.
+    pub(super) fn dial(&mut self, tag: u64) {
+        let Some(access) = self.remote.clone() else {
+            self.stop_voice();
+            return;
+        };
+        let permissions = &self.platform.permissions;
+        let sees = permissions.screen_capture(false) || permissions.screen_capture(true);
+        self.status = format!("正在连接 {}…", access.provider.title());
+        let agent = self.link.is_some();
+        let setup = Setup {
+            instructions: instructions(sees, access.acts, agent),
+            tools: tools(sees, access.acts, agent),
+            access,
+        };
+        let tx = self.tx.clone();
+        let opening = self.realtime.open(
+            setup,
+            Box::new(move |said| {
+                if let Some(tx) = tx.upgrade() {
+                    let _ = tx.send(Msg::Said { tag, said });
+                }
+            }),
+        );
+        self.spawn(async move {
+            Msg::Dialed {
+                tag,
+                sees,
+                result: opening.await,
+            }
+        });
+    }
+
+    pub(super) fn dialed(&mut self, tag: u64, sees: bool, result: Result<Arc<dyn Line>, Failure>) {
+        // A start that was cancelled hangs up by dropping its line here.
+        let (true, Some(access)) = (tag == self.voice_tag, &self.remote) else {
+            return;
+        };
+        let line = match result {
+            Ok(line) => line,
+            Err(failure) => {
+                self.stop_voice();
+                self.status = failure.0;
+                return;
+            }
+        };
+        // Sound goes straight from the microphone to the line. Only voices pass the engine.
+        let (tx, sound) = (self.tx.clone(), line.clone());
+        let start = self.platform.speech.record(
+            access.provider.rate(),
+            Box::new(move |heard| match heard {
+                Sound::Samples(samples) => sound.audio(&samples),
+                Sound::Voice(speaking) => {
+                    if let Some(tx) = tx.upgrade() {
+                        let _ = tx.send(Msg::Sounded { tag, speaking });
+                    }
+                }
+            }),
+        );
+        let microphone = self.spawn(async move {
+            Msg::Listening {
+                tag,
+                result: start.await,
+            }
+        });
+        self.status = "正在打开麦克风…".into();
+        self.call = Some(Call {
+            line,
+            microphone,
+            sees,
+            seen: None,
+            shown: None,
+            looking: false,
+            failed_looks: 0,
+            glances: 0,
+            speaking: false,
+            voiced: None,
+            resume_tag: 0,
+            wheel: None,
+            proposal: None,
+        });
+    }
+
+    /// The microphone runs and the service listens. Returns what to tell the user.
+    pub(super) fn answered(&mut self, tag: u64) -> String {
+        self.glance(tag);
+        let title = self.remote.as_ref().map_or("", |access| access.provider.title());
+        if self.call.as_ref().is_some_and(|call| call.sees) {
+            format!("实时语音已开启，声音和屏幕画面正在发送给 {title}")
+        } else {
+            format!("实时语音已开启，声音正在发送给 {title}。没有屏幕录制权限，它看不到屏幕")
+        }
+    }
+
+    /// Looks at the display for the service when it is time to, and comes back after
+    /// [`GLANCE`].
+    pub(super) fn glance(&mut self, tag: u64) {
+        if tag != self.voice_tag {
+            return;
+        }
+        let busy = self.glide.is_some() || self.gate.pending().is_some();
+        let Some(call) = self.call.as_mut().filter(|call| call.sees) else {
+            return;
+        };
+        let attentive = busy || call.speaking || call.voiced.is_some_and(|at| at.elapsed() < ATTENTIVE);
+        let due = (attentive || call.glances.is_multiple_of(IDLE_GLANCES)) && !call.looking;
+        call.glances += 1;
+        call.looking |= due;
+        if due {
+            let look = self.platform.pointer.look(EDGE);
+            self.spawn(async move {
+                Msg::Looked {
+                    tag,
+                    result: look.await,
+                }
+            });
+        }
+        self.spawn(async move {
+            sleep(GLANCE).await;
+            Msg::Glance(tag)
+        });
+    }
+
+    pub(super) fn looked(&mut self, tag: u64, result: Result<Frame, Failure>) {
+        let (true, Some(call)) = (tag == self.voice_tag, &mut self.call) else {
+            return;
+        };
+        call.looking = false;
+        match result {
+            Ok(frame) => {
+                call.failed_looks = 0;
+                let mut hasher = DefaultHasher::new();
+                frame.jpeg.hash(&mut hasher);
+                let hash = hasher.finish();
+                if call.shown != Some(hash) {
+                    call.line.frame(&frame.jpeg);
+                    call.shown = Some(hash);
+                }
+                call.seen = Some(frame.area);
+            }
+            Err(failure) => {
+                call.failed_looks += 1;
+                if call.failed_looks >= BLIND_AFTER {
+                    call.sees = false;
+                    self.status = format!("实时模型看不到屏幕了 · {failure}");
+                }
+            }
+        }
+    }
+
+    /// A voice started or stopped. The wheel stops for it at once and turns again when
+    /// neither the model nor the user said otherwise.
+    pub(super) fn sounded(&mut self, tag: u64, speaking: bool) {
+        let (true, Some(call)) = (tag == self.voice_tag, &mut self.call) else {
+            return;
+        };
+        call.speaking = speaking;
+        call.voiced = Some(Instant::now());
+        call.resume_tag = 0;
+        note(&mut self.trace, format_args!("voice {speaking}"));
+        if speaking {
+            self.hold_wheel();
+        } else if self.glide.is_some() {
+            let resume = self.tag();
+            if let Some(call) = &mut self.call {
+                call.resume_tag = resume;
+            }
+            self.spawn(async move {
+                sleep(RESUME).await;
+                Msg::Resume(resume)
+            });
+        }
+    }
+
+    pub(super) fn resume(&mut self, tag: u64) {
+        if self
+            .call
+            .as_ref()
+            .is_some_and(|call| call.resume_tag == tag && !call.speaking)
+        {
+            self.release_wheel();
+        }
+    }
+
+    pub(super) fn said(&mut self, tag: u64, said: Said) {
+        let (true, Some(call)) = (tag == self.voice_tag, &self.call) else {
+            return;
+        };
+        match said {
+            Said::Heard(text) => {
+                note(&mut self.trace, format_args!("heard {text}"));
+                // The user spoke over a turning wheel and the words so far say stop. That
+                // is not left to the model, which may take seconds or not call the tool.
+                if self.wheel_held() && interpret(&text).spoken == Spoken::Stop {
+                    self.end_glide();
+                    self.status = "已停止滚动".into();
+                } else if let Some(text) = brief(&text) {
+                    self.status = format!("听到：{text}");
+                }
+            }
+            Said::Reply(text) => {
+                note(&mut self.trace, format_args!("reply {text}"));
+                if let Some(text) = brief(&text) {
+                    self.status = text;
+                }
+            }
+            Said::Call { id, name, arguments } => self.called(&id, &name, arguments),
+            Said::Cancel(id) => self.withdrawn(&id),
+            Said::TurnEnded => {
+                note(&mut self.trace, format_args!("turn"));
+                // The model had its say and did not stop the wheel.
+                if !call.speaking {
+                    self.release_wheel();
+                }
+            }
+            Said::Closed(failure) => {
+                self.stop_voice();
+                self.status = failure.map_or_else(|| "实时模型结束了会话".into(), |failure| failure.0);
+            }
+        }
+    }
+
+    fn called(&mut self, id: &str, name: &str, arguments: Value) {
+        note(&mut self.trace, format_args!("call {name} {arguments}"));
+        let outcome = match Wish::deserialize(json!({ "name": name, "arguments": arguments })) {
+            Ok(ask) => self.fulfil(id, ask),
+            Err(_) => Err(Failure(format!("没有 {name} 这个工具，或者参数不对"))),
+        };
+        note(&mut self.trace, format_args!("done {outcome:?}"));
+        if let Some(call) = &self.call {
+            let outcome = outcome.as_deref().map_err(|failure| failure.0.as_str());
+            call.line.answer(id, name, outcome);
+        }
+        self.status = outcome.unwrap_or_else(|failure| failure.0);
+    }
+
+    /// Does what the model asked for. The text goes back to the model and to the status line.
+    fn fulfil(&mut self, id: &str, ask: Wish) -> Result<String, Failure> {
+        match ask {
+            Wish::Scroll { direction, amount } => {
+                let span = match amount {
+                    Amount::Little => Span::Short,
+                    Amount::Page => Span::Page,
+                    Amount::Continuous => Span::Ongoing,
+                };
+                if !self.glide(direction == Direction::Down, span) {
+                    return Err(Failure(self.status.clone()));
+                }
+                if let Some(call) = &mut self.call {
+                    call.wheel = Some(id.to_owned());
+                }
+                Ok(self.status.clone())
+            }
+            Wish::StopScroll {} => Ok(if self.end_glide() {
+                "已停止滚动"
+            } else {
+                "没有在滚动"
+            }
+            .into()),
+            Wish::ScrollSpeed { change } => {
+                if self.glide.is_none() {
+                    return Err("没有在滚动".into());
+                }
+                self.pace(match change {
+                    Change::Faster => 1,
+                    Change::Slower => -1,
+                });
+                Ok(self.status.clone())
+            }
+            Wish::Show { x, y, label } => {
+                let point = self.spot(x, y)?;
+                let label = clip(&label, LABEL_LIMIT);
+                self.annotate(point, &label);
+                Ok(if label.is_empty() {
+                    "已在屏幕上标出".into()
+                } else {
+                    format!("已标出 · {label}")
+                })
+            }
+            Wish::Propose {
+                x,
+                y,
+                action,
+                text,
+                label,
+            } => {
+                if !self.remote.as_ref().is_some_and(|access| access.acts) {
+                    return Err("用户没有允许点击和输入".into());
+                }
+                if self.gate.pending().is_some() {
+                    return Err("上一步还在等用户确认".into());
+                }
+                let text = text.filter(|text| !text.is_empty());
+                if (action == Step::Type) != text.is_some() {
+                    return Err("输入文字要带 text，点击不带".into());
+                }
+                let point = self.spot(x, y)?;
+                self.sample(Some(point))?;
+                let target = self.gate.target().unwrap_or_default().to_owned();
+                self.gate.enable_input(true);
+                let intent = DesktopIntent {
+                    text,
+                    label: Some(clip(&label, LABEL_LIMIT)).filter(|label| !label.is_empty()),
+                    ..DesktopIntent::new(
+                        target.clone(),
+                        match action {
+                            Step::Click => DesktopAction::Click,
+                            Step::Type => DesktopAction::Type,
+                        },
+                    )
+                };
+                if let Err(failure) = self.propose(&intent) {
+                    // Nothing is left enabled for a step that was not put before the user.
+                    self.clear_target();
+                    return Err(failure);
+                }
+                if let Some(call) = &mut self.call {
+                    call.proposal = Some((id.to_owned(), target));
+                }
+                Ok("已请用户在窗口里确认，尚未执行".into())
+            }
+            Wish::AskAgent { text } => {
+                if self.submit(text) {
+                    Ok(format!("已交给 {}", self.client.title()))
+                } else {
+                    Err("现在交不出去，Agent 可能正忙".into())
+                }
+            }
+            Wish::StopAgent {} => {
+                if self.active().is_none() {
+                    return Ok("没有在处理的请求".into());
+                }
+                self.halt();
+                Ok(self.status.clone())
+            }
+        }
+    }
+
+    /// Where a place in the picture the service saw last lies on the desktop.
+    fn spot(&self, x: f64, y: f64) -> Result<Point, Failure> {
+        let area = self
+            .call
+            .as_ref()
+            .and_then(|call| call.seen)
+            .ok_or_else(|| Failure::from("还没有看到屏幕"))?;
+        if !(0.0..=SCALE).contains(&x) || !(0.0..=SCALE).contains(&y) {
+            return Err("位置要在 0 到 1000 之间".into());
+        }
+        Ok(Point {
+            x: area.x + area.width * x / SCALE,
+            y: area.y + area.height * y / SCALE,
+        })
+    }
+
+    /// The service took a call back because the user spoke on. What it started is undone
+    /// where that is still possible.
+    fn withdrawn(&mut self, id: &str) {
+        let Some(call) = &mut self.call else { return };
+        if call.wheel.as_deref() == Some(id) {
+            call.wheel = None;
+            if self.end_glide() {
+                self.status = "已取消滚动".into();
+            }
+        } else if let Some((_, target)) = call.proposal.take_if(|(from, _)| from == id)
+            && self.gate.pending().is_some_and(|pending| pending.target == target)
+        {
+            self.gate.reject();
+            self.status = "已撤回待确认的操作".into();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{brief, instructions, tools};
+
+    #[test]
+    fn the_model_only_gets_tools_that_can_work() {
+        let names = |sees, acts, agent| {
+            tools(sees, acts, agent)
+                .iter()
+                .map(|tool| tool.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(false, true, false), ["scroll", "stop_scroll", "scroll_speed"]);
+        assert_eq!(
+            names(true, false, false),
+            ["scroll", "stop_scroll", "scroll_speed", "show"]
+        );
+        assert_eq!(
+            names(true, true, true),
+            [
+                "scroll",
+                "stop_scroll",
+                "scroll_speed",
+                "show",
+                "propose",
+                "ask_agent",
+                "stop_agent"
+            ]
+        );
+        // What it is told matches what it got.
+        assert!(!instructions(true, false, false).contains("propose"));
+        assert!(!instructions(false, true, true).contains("show"));
+        assert!(instructions(true, true, true).contains("ask_agent"));
+    }
+
+    #[test]
+    fn a_reply_is_shown_as_one_short_line() {
+        assert_eq!(
+            brief("  好的，\n正在向下滚动  ").as_deref(),
+            Some("好的， 正在向下滚动")
+        );
+        assert_eq!(brief(" \n "), None);
+        assert_eq!(brief(&"长".repeat(500)).map(|line| line.chars().count()), Some(120));
+    }
+}

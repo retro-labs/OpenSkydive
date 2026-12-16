@@ -7,8 +7,10 @@ const { listen } = window.__TAURI__.event
 const $ = id => document.getElementById(id)
 const command = (type, value) => invoke('command', { command: value === undefined ? { type } : { type, value } })
 const titles = { highlight: '圈出位置', click: '点击控件', type: '插入文字', scrollUp: '向上滚动', scrollDown: '向下滚动' }
+const engines = { gemini: 'Gemini', openai: 'OpenAI' }
 const draft = $('draft')
 const dialog = $('connect')
+const engine = $('realtime')
 
 let view
 let prefix = ''
@@ -16,6 +18,8 @@ let shownImage
 let height = 0
 let sessions = []
 let folder = ''
+// The key the user typed for the chosen service. The engine never sends it back.
+let key = ''
 
 function element(tag, className, text) {
   const node = document.createElement(tag)
@@ -25,7 +29,8 @@ function element(tag, className, text) {
 }
 
 function fit() {
-  const needed = Math.max($('app').offsetHeight, dialog.open ? dialog.offsetHeight + 48 : 0)
+  const open = [dialog, engine].find(candidate => candidate.open)
+  const needed = Math.max($('app').offsetHeight, open ? open.offsetHeight + 48 : 0)
   if (needed === height) return
   height = needed
   invoke('fit', { height: needed, viewport: window.innerHeight })
@@ -88,12 +93,17 @@ function renderComposer() {
   const running = view.phase.state === 'running'
   const empty = !draft.value.trim()
   const dictating = view.listening && !view.live
+  // The live session runs on the chosen service, connected or still connecting.
+  const remote = view.live && !!view.realtime
   $('voice').textContent = dictating ? '结束听写' : '听写'
   $('voice').classList.toggle('recording', dictating)
-  $('live').textContent = view.live ? '结束实时' : '实时语音'
+  // A chosen service is named on the button, so it is clear before pressing where the sound goes.
+  $('live').textContent = view.live ? '结束实时' : view.realtime ? `实时 · ${engines[view.realtime.provider]}` : '实时语音'
   $('live').classList.toggle('recording', view.live)
-  draft.placeholder = view.live ? '说「停」打断，说「发送」提交' : dictating ? '正在听写…' : '输入指令，按回车发送'
-  draft.disabled = view.listening
+  draft.placeholder = !remote ? (view.live ? '说「停」打断，说「发送」提交' : dictating ? '正在听写…' : '输入指令，按回车发送')
+    : view.realtime.streaming ? '实时模型在听，也可以直接输入' : '正在接通实时模型…'
+  // The model does not write into the draft, so it stays the user's.
+  draft.disabled = view.listening && !remote
   $('queue').hidden = !(running && live)
   $('queue').disabled = empty
   $('send').textContent = running ? (live ? '改口' : demo ? '替换' : '等待') : '发送'
@@ -104,6 +114,9 @@ function renderComposer() {
 function render(next) {
   const heard = view?.listening && view.live === next.live
   view = next
+  const remote = view.live && !!view.realtime
+  // Shown only once the microphone really goes out.
+  const streaming = !!view.realtime?.streaming
   $('client').textContent = view.title
   $('session').textContent = view.client === 'demo' ? '离线回显 · 不会发送给外部服务' : view.sessionId
   $('open-connect').disabled = view.phase.state === 'running' || view.busy
@@ -118,9 +131,11 @@ function render(next) {
   }
   // What is heard appends to whatever the draft held when this way of listening started.
   if (view.listening && !heard) prefix = draft.value
-  if (view.listening) draft.value = prefix + view.dictation
+  if (view.listening && !remote) draft.value = prefix + view.dictation
   renderComposer()
   $('status').textContent = view.status
+  $('streaming').hidden = !streaming
+  if (streaming) $('streaming').textContent = `${view.realtime.sees ? '声音和屏幕' : '声音'} → ${view.realtime.title}`
   $('connecting').hidden = !view.connecting
   renderConnect()
   fit()
@@ -225,6 +240,48 @@ $('connect-form').onsubmit = event => {
   connect()
 }
 
+// Engine of the live voice session
+
+function renderEngine() {
+  const remote = !!$('rt-provider').value
+  for (const panel of engine.querySelectorAll('[data-engine]')) panel.hidden = (panel.dataset.engine === 'remote') !== remote
+  $('rt-save').disabled = remote && !$('rt-key').value.trim()
+  fit()
+}
+
+$('open-realtime').onclick = () => {
+  closeMenu()
+  const chosen = view.realtime
+  $('rt-provider').value = chosen?.provider ?? ''
+  $('rt-key').value = chosen ? key : ''
+  $('rt-model').value = chosen?.model ?? ''
+  $('rt-base').value = chosen?.baseUrl ?? ''
+  $('rt-acts').checked = !!chosen?.acts
+  engine.showModal()
+  invoke('modal', { open: true })
+  renderEngine()
+}
+engine.onclose = () => {
+  invoke('modal', { open: false })
+  fit()
+  draft.focus()
+}
+$('rt-cancel').onclick = () => engine.close()
+$('rt-provider').onchange = () => {
+  $('rt-key').value = ''
+  renderEngine()
+}
+$('rt-key').oninput = renderEngine
+$('realtime-form').onsubmit = event => {
+  event.preventDefault()
+  const provider = $('rt-provider').value
+  key = provider ? $('rt-key').value.trim() : ''
+  command('realtime', provider ? {
+    provider, key, model: $('rt-model').value.trim(), baseUrl: $('rt-base').value.trim(), acts: $('rt-acts').checked
+  } : null)
+  engine.close()
+}
+
 // Main window
 
 $('composer').onsubmit = event => {
@@ -268,11 +325,12 @@ $('copy-mcp').onclick = () => {
   closeMenu()
 }
 window.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !dialog.open) command('stop')
+  if (event.key === 'Escape' && !dialog.open && !engine.open) command('stop')
 })
 
 new ResizeObserver(fit).observe($('app'))
 new ResizeObserver(fit).observe(dialog)
+new ResizeObserver(fit).observe(engine)
 
 const environment = await invoke('environment')
 for (const key of document.querySelectorAll('kbd[data-key]')) key.textContent = environment.keys[key.dataset.key]

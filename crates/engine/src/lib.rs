@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+mod realtime;
 mod workspace;
 
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use openskydive_platform::{BoxFuture, Platform, Point};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
+pub use realtime::{Line, Listener, Provider, Realtime, RealtimeAccess, Said, Setup, Tool};
 use workspace::{Msg, Workspace};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,6 +190,9 @@ pub enum Command {
     ToggleVoice,
     /// Starts or ends the live voice session.
     ToggleLive,
+    /// Chooses what the live voice session runs on: a realtime model service, or with `None`
+    /// the rules on this machine.
+    Realtime(Option<RealtimeAccess>),
     Locale(String),
     Capture(bool),
     IncludeTarget(bool),
@@ -229,6 +234,21 @@ pub struct TargetView {
     pub has_image: bool,
 }
 
+/// The realtime model service the user chose for the live voice session. Never the key.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RealtimeView {
+    pub provider: Provider,
+    pub title: &'static str,
+    pub model: String,
+    pub base_url: String,
+    pub acts: bool,
+    /// The microphone is going to it right now. Not yet while the call is being set up.
+    pub streaming: bool,
+    /// So are pictures of the display.
+    pub sees: bool,
+}
+
 /// Everything a window needs to draw. Rendered again whenever it changes.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -243,6 +263,8 @@ pub struct View {
     pub listening: bool,
     /// The microphone is open for the live voice session, not for plain dictation.
     pub live: bool,
+    /// `None` when the live voice session runs on this machine alone.
+    pub realtime: Option<RealtimeView>,
     /// What was heard for the draft. The window appends it to what was typed before.
     pub dictation: String,
     pub locale: String,
@@ -266,9 +288,15 @@ const CLOSED: &str = "应用正在退出";
 
 impl Engine {
     /// Starts the engine task on the current Tokio runtime. It ends when every handle is dropped.
-    pub fn start(platform: Platform, connector: Arc<dyn Connector>, shell: Arc<dyn Shell>, keys: Keys) -> Self {
+    pub fn start(
+        platform: Platform,
+        connector: Arc<dyn Connector>,
+        realtime: Arc<dyn Realtime>,
+        shell: Arc<dyn Shell>,
+        keys: Keys,
+    ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        let workspace = Workspace::new(platform, connector.clone(), shell, keys, tx.downgrade());
+        let workspace = Workspace::new(platform, connector.clone(), realtime, shell, keys, tx.downgrade());
         tokio::spawn(workspace.run(rx));
         Self { tx, connector }
     }

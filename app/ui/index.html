@@ -25,6 +25,7 @@
               </select>
             </label>
             <label><input type="checkbox" id="capture" /> 局部截图和文字识别</label>
+            <button id="open-realtime">实时语音引擎…</button>
             <button id="check-accessibility">检查辅助功能权限</button>
             <button id="copy-mcp">复制 MCP 配置</button>
           </div>
@@ -93,6 +94,7 @@
 
       <footer class="row caption">
         <span id="status" class="grow"></span>
+        <span id="streaming" class="streaming" hidden></span>
         <span><kbd data-key="stop"></kbd> 停止</span>
       </footer>
     </main>
@@ -135,6 +137,34 @@
           <span class="grow"></span>
           <button type="button" id="cancel-connect">取消</button>
           <button type="submit" id="do-connect" class="primary">连接</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="realtime">
+      <form id="realtime-form" method="dialog">
+        <h2>实时语音引擎</h2>
+        <label>引擎
+          <select id="rt-provider">
+            <option value="">本机口令 · 不联网</option>
+            <option value="gemini">Gemini Live</option>
+            <option value="openai">OpenAI Realtime</option>
+          </select>
+        </label>
+        <div data-engine="local">在这台电脑上识别口令，只能滚动、停止和发送草稿。声音不离开本机。</div>
+        <div data-engine="remote">
+          <p>开启实时语音后，麦克风的声音和指针所在显示器的画面会持续发送给所选服务，直到你结束实时语音。费用按该服务的价格计。本应用的窗口不在画面里，其他窗口的内容都在。已连接 Agent 时，它可以把你说的任务直接交给 Agent。</p>
+          <input id="rt-key" type="password" placeholder="API 密钥，只保留到退出应用" autocomplete="off" />
+          <div class="row">
+            <input id="rt-model" class="grow" placeholder="模型，留空用默认" autocomplete="off" />
+            <input id="rt-base" class="grow" placeholder="服务地址，留空用官方地址" autocomplete="off" />
+          </div>
+          <label><input type="checkbox" id="rt-acts" /> 允许它提出点击和输入，每一步仍由你确认</label>
+        </div>
+        <div class="row">
+          <span class="grow"></span>
+          <button type="button" id="rt-cancel">取消</button>
+          <button type="submit" id="rt-save" class="primary">保存</button>
         </div>
       </form>
     </dialog>

@@ -11,10 +11,10 @@ use objc2_core_graphics::{
     CGWindowListOption, kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowNumber,
 };
 use openskydive_core::Failure;
-use openskydive_platform::{BoxFuture, Input, Performed, Point, Pointer, Rect, Target};
+use openskydive_platform::{BoxFuture, Frame, Input, Performed, Point, Pointer, Rect, Target};
 
 use crate::ax::{self, Element};
-use crate::capture;
+use crate::capture::{self, Output};
 
 const REGION_WIDTH: f64 = 520.0;
 const REGION_HEIGHT: f64 = 300.0;
@@ -22,8 +22,12 @@ const REGION_HEIGHT: f64 = 300.0;
 pub(crate) struct Desktop;
 
 impl Pointer for Desktop {
-    fn sample(&self) -> Result<Box<dyn Target>, Failure> {
-        Ok(Box::new(Spot::sample()?))
+    fn sample(&self, at: Option<Point>) -> Result<Box<dyn Target>, Failure> {
+        let point = match at {
+            Some(at) => CGPoint::new(at.x, at.y),
+            None => pointer_location()?,
+        };
+        Ok(Box::new(Spot::at(point)?))
     }
 
     fn wheel(&self, pixels: i32) -> Result<(), Failure> {
@@ -35,6 +39,49 @@ impl Pointer for Desktop {
         CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&event));
         Ok(())
     }
+
+    fn look(&self, edge: u32) -> BoxFuture<'static, Result<Frame, Failure>> {
+        // Decided now, not when the future is first polled: the pointer is where it is at the call.
+        let display = pointer_location().and_then(display_at);
+        Box::pin(async move {
+            let display = display?;
+            let bounds = CGDisplayBounds(display);
+            let (width, height) = capture::fit(bounds.size.width, bounds.size.height, edge);
+            let output = Output {
+                width,
+                height,
+                cursor: true,
+                quality: 0.6,
+            };
+            let jpeg = capture::capture(display, bounds, output).await?;
+            Ok(Frame {
+                jpeg,
+                area: Rect {
+                    x: bounds.origin.x,
+                    y: bounds.origin.y,
+                    width: bounds.size.width,
+                    height: bounds.size.height,
+                },
+            })
+        })
+    }
+}
+
+fn pointer_location() -> Result<CGPoint, Failure> {
+    CGEvent::new(None)
+        .map(|event| CGEvent::location(Some(&event)))
+        .ok_or_else(|| Failure::from("未找到指针"))
+}
+
+fn display_at(point: CGPoint) -> Result<CGDirectDisplayID, Failure> {
+    let mut display = 0;
+    let mut count = 0;
+    // SAFETY: both out-pointers address live locals and the capacity is one display.
+    let found = unsafe { CGGetDisplaysWithPoint(point, 1, &mut display, &mut count) };
+    if found != CGError::Success || count == 0 {
+        return Err("未找到目标屏幕".into());
+    }
+    Ok(display)
 }
 
 /// The control under the pointer when it was sampled, with what identifies it later.
@@ -54,17 +101,9 @@ struct Spot {
 }
 
 impl Spot {
-    fn sample() -> Result<Self, Failure> {
-        let point = CGEvent::new(None)
-            .map(|event| CGEvent::location(Some(&event)))
-            .ok_or_else(|| Failure::from("未找到指针"))?;
-        let mut display = 0;
-        let mut count = 0;
-        // SAFETY: both out-pointers address live locals and the capacity is one display.
-        let found = unsafe { CGGetDisplaysWithPoint(point, 1, &mut display, &mut count) };
-        if found != CGError::Success || count == 0 {
-            return Err("未找到目标屏幕".into());
-        }
+    /// Samples what is under a global point.
+    fn at(point: CGPoint) -> Result<Self, Failure> {
+        let display = display_at(point)?;
         let window = top_window(point);
         let region = CGRect::new(
             CGPoint::new(
@@ -129,7 +168,14 @@ impl Target for Spot {
     }
 
     fn capture(&self) -> BoxFuture<'static, Result<Vec<u8>, Failure>> {
-        capture::capture(self.display, self.rect)
+        // Twice the points, as sharp as a retina display shows them.
+        let output = Output {
+            width: self.rect.size.width as usize * 2,
+            height: self.rect.size.height as usize * 2,
+            cursor: false,
+            quality: 0.8,
+        };
+        capture::capture(self.display, self.rect, output)
     }
 
     fn perform(&self, input: Input<'_>) -> Result<Performed, Failure> {
@@ -249,4 +295,34 @@ fn top_window(point: CGPoint) -> Option<CGWindowID> {
         let number = row.get(number_key)?.downcast::<CFNumber>().ok()?.as_i64()?;
         CGWindowID::try_from(number).ok()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2::AnyThread;
+    use objc2_app_kit::NSBitmapImageRep;
+    use objc2_foundation::NSData;
+    use openskydive_platform::Pointer;
+
+    use super::Desktop;
+    use crate::capture::testing::block_on;
+
+    /// Needs screen recording permission for the terminal running the tests.
+    #[test]
+    #[ignore = "captures the real display"]
+    fn looking_at_the_real_display_gives_a_jpeg_within_the_edge() {
+        let frame = block_on(Desktop.look(1280)).expect("a picture of the display");
+        assert_eq!(frame.jpeg[..2], [0xFF, 0xD8], "not a JPEG");
+        let data = NSData::with_bytes(&frame.jpeg);
+        let bitmap = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data).expect("a decodable image");
+        let (width, height) = (bitmap.pixelsWide() as f64, bitmap.pixelsHigh() as f64);
+        eprintln!(
+            "{width} x {height} pixels of {:?}, {} bytes",
+            frame.area,
+            frame.jpeg.len()
+        );
+        assert!(width.max(height) <= 1280.0);
+        let (shown, wanted) = (width / height, frame.area.width / frame.area.height);
+        assert!((shown / wanted - 1.0).abs() < 0.01, "aspect {shown} against {wanted}");
+    }
 }

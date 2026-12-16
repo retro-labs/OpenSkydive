@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! A scripted host, window and desktop around a real engine, for tests under paused time.
+//! A scripted host, model service, window and desktop around a real engine, for tests under
+//! paused time.
 
 #![allow(dead_code)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use openskydive_core::Failure;
 use openskydive_engine::{
-    Access, Command, Connection, Connector, Engine, HostSession, Keys, Revision, Shell, ToolCall, View,
+    Access, Command, Connection, Connector, Engine, HostSession, Keys, Line, Listener, Realtime, Revision, Said, Setup,
+    Shell, ToolCall, View,
 };
 use openskydive_platform::fake::Fake;
 use openskydive_platform::{BoxFuture, Point};
@@ -85,6 +88,112 @@ impl Connector for Host {
     fn shutdown(&self) {}
 }
 
+/// What a scripted realtime model service received on its one line.
+#[derive(Default)]
+struct Exchange {
+    /// Gone once the engine hung up.
+    listener: Mutex<Option<Listener>>,
+    samples: AtomicUsize,
+    frames: Mutex<Vec<Vec<u8>>>,
+    answers: Mutex<Vec<(String, Result<String, String>)>>,
+}
+
+struct Wire(Arc<Exchange>);
+
+impl Line for Wire {
+    fn audio(&self, samples: &[i16]) {
+        self.0.samples.fetch_add(samples.len(), Ordering::Relaxed);
+    }
+
+    fn frame(&self, jpeg: &[u8]) {
+        self.0.frames.lock().unwrap().push(jpeg.to_vec());
+    }
+
+    fn answer(&self, _call: &str, name: &str, outcome: Result<&str, &str>) {
+        let outcome = outcome.map(str::to_owned).map_err(str::to_owned);
+        self.0.answers.lock().unwrap().push((name.to_owned(), outcome));
+    }
+}
+
+impl Drop for Wire {
+    fn drop(&mut self) {
+        *self.0.listener.lock().unwrap() = None;
+    }
+}
+
+/// A scripted realtime model service. Tests speak for the model with [`Service::say`].
+#[derive(Default)]
+pub struct Service {
+    /// Why the next call is not answered.
+    pub refusal: Mutex<Option<Failure>>,
+    /// Every setup it was called with.
+    pub setups: Mutex<Vec<Setup>>,
+    exchange: Arc<Exchange>,
+}
+
+impl Service {
+    /// Whether the engine holds the line.
+    pub fn connected(&self) -> bool {
+        self.exchange.listener.lock().unwrap().is_some()
+    }
+
+    /// Speaks for the model. Returns false when the engine has hung up.
+    pub fn say(&self, said: Said) -> bool {
+        match &*self.exchange.listener.lock().unwrap() {
+            Some(listener) => {
+                listener(said);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn call(&self, id: &str, name: &str, arguments: serde_json::Value) {
+        assert!(self.say(Said::Call {
+            id: id.into(),
+            name: name.into(),
+            arguments,
+        }));
+    }
+
+    /// How many samples of sound arrived.
+    pub fn samples(&self) -> usize {
+        self.exchange.samples.load(Ordering::Relaxed)
+    }
+
+    pub fn frames(&self) -> Vec<Vec<u8>> {
+        self.exchange.frames.lock().unwrap().clone()
+    }
+
+    /// The outcome of each call so far, by tool name.
+    pub fn answers(&self) -> Vec<(String, Result<String, String>)> {
+        self.exchange.answers.lock().unwrap().clone()
+    }
+
+    /// The names of the tools the model got in the last setup.
+    pub fn tools(&self) -> Vec<&'static str> {
+        let setups = self.setups.lock().unwrap();
+        setups
+            .last()
+            .map_or_else(Vec::new, |setup| setup.tools.iter().map(|tool| tool.name).collect())
+    }
+}
+
+impl Realtime for Service {
+    fn open(&self, setup: Setup, listener: Listener) -> BoxFuture<'static, Result<Arc<dyn Line>, Failure>> {
+        self.setups.lock().unwrap().push(setup);
+        let refusal = self.refusal.lock().unwrap().clone();
+        let exchange = self.exchange.clone();
+        Box::pin(async move {
+            if let Some(failure) = refusal {
+                return Err(failure);
+            }
+            *exchange.listener.lock().unwrap() = Some(listener);
+            Ok(Arc::new(Wire(exchange)) as Arc<dyn Line>)
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct Window {
     pub views: Mutex<Vec<View>>,
@@ -124,21 +233,24 @@ pub struct Bench {
     pub engine: Engine,
     pub desk: Arc<Fake>,
     pub host: Arc<Host>,
+    pub service: Arc<Service>,
     pub window: Arc<Window>,
 }
 
 impl Bench {
     pub fn new(host: Host) -> Self {
         let (desk, host, window) = (Arc::new(Fake::default()), Arc::new(host), Arc::new(Window::default()));
+        let service = Arc::new(Service::default());
         let keys = Keys {
             pick: "⌃⌥P".into(),
             voice: "⌃⌥R".into(),
         };
-        let engine = Engine::start(desk.platform(), host.clone(), window.clone(), keys);
+        let engine = Engine::start(desk.platform(), host.clone(), service.clone(), window.clone(), keys);
         Self {
             engine,
             desk,
             host,
+            service,
             window,
         }
     }

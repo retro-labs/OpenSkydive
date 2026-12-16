@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 mod live;
+mod remote;
 
 use std::fmt::{self, Write};
 use std::fs::File;
@@ -10,7 +11,7 @@ use std::time::Duration;
 use openskydive_core::{
     AgentSession, DesktopAction, DesktopGate, DesktopIntent, Failure, RequestId, SessionBinding, SessionState,
 };
-use openskydive_platform::{Heard, Input, Performed, Platform, Point, Rect, Target};
+use openskydive_platform::{Frame, Heard, Input, Performed, Platform, Point, Rect, Target};
 use serde::Deserialize;
 use serde::de::IntoDeserializer;
 use serde::de::value::{Error as ValueError, StrDeserializer};
@@ -19,7 +20,8 @@ use tokio::task::{AbortHandle, spawn_blocking};
 use tokio::time::{Instant, sleep};
 
 use crate::{
-    Access, Client, Command, Connection, Connector, Keys, Phase, Revision, Shell, TargetView, ToolCall, ToolReply, View,
+    Access, Client, Command, Connection, Connector, Keys, Line, Phase, Realtime, RealtimeAccess, RealtimeView,
+    Revision, Said, Shell, TargetView, ToolCall, ToolReply, View,
 };
 
 const DEMO_DELAY: Duration = Duration::from_secs(3);
@@ -94,6 +96,29 @@ pub(crate) enum Msg {
         tag: u64,
         rest: Result<live::Rest, Failure>,
     },
+    /// The realtime model service answered the call, or did not.
+    Dialed {
+        tag: u64,
+        sees: bool,
+        result: Result<Arc<dyn Line>, Failure>,
+    },
+    Said {
+        tag: u64,
+        said: Said,
+    },
+    /// A voice started or stopped while the service listens.
+    Sounded {
+        tag: u64,
+        speaking: bool,
+    },
+    /// Time to let a wheel that a voice held turn again.
+    Resume(u64),
+    /// Time to look at the display for the service.
+    Glance(u64),
+    Looked {
+        tag: u64,
+        result: Result<Frame, Failure>,
+    },
 }
 
 /// Timings of the live session, written when `OPENSKYDIVE_TRACE` names a file. They show
@@ -124,6 +149,8 @@ enum Mode {
     Dictation,
     /// Stays open, acts on spoken commands and keeps other words for the draft.
     Live,
+    /// Stays open and goes to a realtime model service, which acts through tools.
+    Remote,
 }
 
 enum Voice {
@@ -207,6 +234,11 @@ pub(crate) struct Workspace {
     dictation: String,
     ear: live::Ear,
     glide: Option<live::Glide>,
+    realtime: Arc<dyn Realtime>,
+    /// The service the user chose for the live voice session. `None` keeps it on this machine.
+    remote: Option<RealtimeAccess>,
+    /// The session with it, while one is open.
+    call: Option<remote::Call>,
     trace: Option<Trace>,
     running: Option<AbortHandle>,
     capture: Option<AbortHandle>,
@@ -245,6 +277,7 @@ impl Workspace {
     pub(crate) fn new(
         platform: Platform,
         connector: Arc<dyn Connector>,
+        realtime: Arc<dyn Realtime>,
         shell: Arc<dyn Shell>,
         keys: Keys,
         tx: mpsc::WeakUnboundedSender<Msg>,
@@ -253,6 +286,9 @@ impl Workspace {
             status: format!("{} 选取指针位置　·　{} 听写", keys.pick, keys.voice),
             platform,
             connector,
+            realtime,
+            remote: None,
+            call: None,
             shell,
             keys,
             tx,
@@ -329,6 +365,15 @@ impl Workspace {
             connecting: self.connecting,
             listening: !matches!(self.voice, Voice::Off),
             live: self.live(),
+            realtime: self.remote.as_ref().map(|access| RealtimeView {
+                provider: access.provider,
+                title: access.provider.title(),
+                model: access.model.clone(),
+                base_url: access.base_url.clone(),
+                acts: access.acts,
+                streaming: matches!(self.voice, Voice::On { mode: Mode::Remote, .. }),
+                sees: self.call.as_ref().is_some_and(|call| call.sees),
+            }),
             dictation: self.dictation.clone(),
             locale: self.locale.clone(),
             capture_enabled: self.capture_enabled,
@@ -347,11 +392,17 @@ impl Workspace {
         }
     }
 
+    /// What the microphone is open for, or about to be.
+    fn mode(&self) -> Option<Mode> {
+        match self.voice {
+            Voice::Off => None,
+            Voice::Starting(mode) | Voice::On { mode, .. } => Some(mode),
+        }
+    }
+
+    /// Whether the live voice session is on, whatever it runs on.
     fn live(&self) -> bool {
-        matches!(
-            self.voice,
-            Voice::Starting(Mode::Live) | Voice::On { mode: Mode::Live, .. }
-        )
+        matches!(self.mode(), Some(Mode::Live | Mode::Remote))
     }
 
     fn tag(&mut self) -> u64 {
@@ -462,10 +513,9 @@ impl Workspace {
             },
             Msg::Listening { tag, result } => {
                 // A start that was cancelled drops its microphone here.
-                if tag == self.voice_tag {
+                if let (true, Some(mode)) = (tag == self.voice_tag, self.mode()) {
                     match result {
                         Ok(microphone) => {
-                            let mode = if self.live() { Mode::Live } else { Mode::Dictation };
                             self.voice = Voice::On {
                                 mode,
                                 _microphone: microphone,
@@ -475,10 +525,11 @@ impl Workspace {
                                 Mode::Live => {
                                     "实时语音已开启。指针放在要滚动的窗口上，说「向下滚动」「快一点」「停」".into()
                                 }
+                                Mode::Remote => self.answered(tag),
                             };
                         }
                         Err(failure) => {
-                            self.voice = Voice::Off;
+                            self.stop_voice();
                             self.status = failure.0;
                         }
                     }
@@ -486,13 +537,14 @@ impl Workspace {
             }
             Msg::Heard { tag, heard } => {
                 if tag == self.voice_tag {
+                    let live = self.mode() == Some(Mode::Live);
                     match heard {
                         Heard::Voice(speaking) => {
-                            if self.live() {
+                            if live {
                                 self.voice_changed(speaking);
                             }
                         }
-                        Heard::Text(text) if self.live() => self.transcribed(text),
+                        Heard::Text(text) if live => self.transcribed(text),
                         Heard::Text(text) => self.dictation = text,
                         Heard::Ended(failure) => {
                             self.stop_voice();
@@ -517,6 +569,12 @@ impl Workspace {
             }
             Msg::Settle(tag) => self.settle(tag),
             Msg::Glided { tag, rest } => self.glided(tag, rest),
+            Msg::Dialed { tag, sees, result } => self.dialed(tag, sees, result),
+            Msg::Said { tag, said } => self.said(tag, said),
+            Msg::Sounded { tag, speaking } => self.sounded(tag, speaking),
+            Msg::Resume(tag) => self.resume(tag),
+            Msg::Glance(tag) => self.glance(tag),
+            Msg::Looked { tag, result } => self.looked(tag, result),
         }
         true
     }
@@ -542,7 +600,12 @@ impl Workspace {
                 }
             }
             Command::ToggleVoice => self.toggle_voice(Mode::Dictation),
-            Command::ToggleLive => self.toggle_voice(Mode::Live),
+            Command::ToggleLive => self.toggle_voice(if self.remote.is_some() {
+                Mode::Remote
+            } else {
+                Mode::Live
+            }),
+            Command::Realtime(access) => self.choose(access),
             Command::Locale(locale) => self.locale = locale,
             Command::Capture(enabled) => {
                 self.clear_target();
@@ -602,15 +665,18 @@ impl Workspace {
         true
     }
 
-    /// Releases the microphone. Spoken scrolling ends with the session that asked for it.
+    /// Releases the microphone. Spoken scrolling ends with the session that asked for it,
+    /// and the realtime model service is hung up on.
     fn stop_voice(&mut self) {
         self.voice_tag = 0;
+        // The microphone goes first: its tap holds the line too.
         self.voice = Voice::Off;
+        self.call = None;
         self.end_glide();
         self.ear = live::Ear::default();
     }
 
-    /// Starts the microphone in `mode`, or stops it when it already runs in that mode.
+    /// Starts the microphone in `mode`, or stops it when it already runs for the same purpose.
     fn toggle_voice(&mut self, mode: Mode) {
         let was_live = self.live();
         if !matches!(self.voice, Voice::Off) {
@@ -621,7 +687,7 @@ impl Workspace {
                 "听写已停止，确认草稿后发送"
             }
             .into();
-            if was_live == (mode == Mode::Live) {
+            if was_live == (mode != Mode::Dictation) {
                 return;
             }
         }
@@ -629,6 +695,10 @@ impl Workspace {
         self.voice_tag = tag;
         self.voice = Voice::Starting(mode);
         self.dictation.clear();
+        if mode == Mode::Remote {
+            self.dial(tag);
+            return;
+        }
         let tx = self.tx.clone();
         let start = self.platform.speech.listen(
             &self.locale,
@@ -864,14 +934,15 @@ impl Workspace {
     }
 
     fn pick(&mut self) {
+        if let Err(failure) = self.sample(None) {
+            self.status = failure.0;
+        }
+    }
+
+    /// Makes what is under `at`, or under the pointer, the target in place of any other.
+    fn sample(&mut self, at: Option<Point>) -> Result<(), Failure> {
         self.clear_target();
-        let native = match self.platform.pointer.sample() {
-            Ok(native) => native,
-            Err(failure) => {
-                self.status = failure.0;
-                return;
-            }
-        };
+        let native = self.platform.pointer.sample(at)?;
         let id = uuid::Uuid::new_v4().to_string();
         let (point, description) = (native.point(), native.description().to_owned());
         self.gate.bind(&id);
@@ -908,6 +979,7 @@ impl Workspace {
             image: None,
             words: String::new(),
         });
+        Ok(())
     }
 
     fn toggle_share(&mut self) {

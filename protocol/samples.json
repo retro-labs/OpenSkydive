@@ -106,6 +106,81 @@
     { "valid": false, "value": { "event": "desktop", "id": "e4", "tool": "ping", "channel": "c" } },
     { "valid": false, "value": { "event": "desktop", "id": "e5", "tool": "openskydive_context" } }
   ],
+  "realtimeRequest": [
+    {
+      "valid": true,
+      "value": {
+        "id": "r1",
+        "method": "realtime",
+        "session": "s1",
+        "provider": "gemini",
+        "key": "sample",
+        "rate": 16000,
+        "instructions": "你是屏幕助手",
+        "tools": []
+      }
+    },
+    {
+      "valid": true,
+      "value": {
+        "id": "r2",
+        "method": "realtime",
+        "session": "s2",
+        "provider": "openai",
+        "key": "sample",
+        "rate": 24000,
+        "model": "gpt-realtime-2.1",
+        "baseUrl": "https://api.openai.com/v1",
+        "instructions": "你是屏幕助手",
+        "tools": [{ "name": "scroll", "description": "滚动页面", "parameters": { "type": "object", "properties": {}, "required": [] } }]
+      }
+    },
+    {
+      "valid": true,
+      "value": {
+        "id": "r6",
+        "method": "realtime",
+        "session": "s3",
+        "provider": "gemini",
+        "key": "sample",
+        "rate": 16000,
+        "instructions": "你是屏幕助手",
+        "tools": [{ "name": "refresh", "description": "刷新页面" }]
+      }
+    },
+    { "valid": true, "value": { "method": "audio", "session": "s1", "data": "AAA=" } },
+    { "valid": true, "value": { "method": "frame", "session": "s1", "data": "QQ==" } },
+    { "valid": true, "value": { "method": "result", "session": "s1", "call": "c1", "name": "scroll", "output": "正在向下滚动" } },
+    { "valid": true, "value": { "method": "result", "session": "s1", "call": "c1", "name": "scroll", "error": "滚动需要辅助功能权限" } },
+    { "valid": true, "value": { "method": "hangup", "session": "s1" } },
+    { "valid": false, "value": { "method": "audio", "data": "AAA=" } },
+    { "valid": false, "value": { "id": "r3", "method": "realtime", "provider": "gemini", "key": "sample", "rate": 16000, "instructions": "x", "tools": [] } },
+    { "valid": false, "value": { "id": "r4", "method": "realtime", "session": "s1", "provider": "claude", "key": "sample", "rate": 16000, "instructions": "x", "tools": [] } },
+    { "valid": false, "value": { "id": "r5", "method": "realtime", "session": "s1", "provider": "openai", "key": "sample", "instructions": "x", "tools": [] } },
+    { "valid": false, "value": { "method": "result", "session": "s1", "call": "c1", "name": "scroll", "output": "好", "error": "坏" } },
+    { "valid": false, "value": { "method": "result", "session": "s1", "call": "c1", "name": "scroll" } },
+    { "valid": false, "value": { "method": "hangup", "session": "s1", "id": "h1" } },
+    { "valid": false, "value": { "method": "mute", "session": "s1" } }
+  ],
+  "realtimeEvent": [
+    { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "heard", "text": "向下滚动" } },
+    { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "reply", "text": "好的" } },
+    {
+      "valid": true,
+      "value": { "event": "realtime", "session": "s1", "kind": "call", "call": "c1", "name": "scroll", "arguments": { "direction": "down" } }
+    },
+    { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "cancel", "call": "c1" } },
+    { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "turn" } },
+    { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "closed" } },
+    { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "closed", "error": "Gemini Live 已断开 · 密钥无效" } },
+    { "valid": false, "value": { "event": "realtime", "kind": "turn" } },
+    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "paused" } },
+    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "heard" } },
+    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "call", "call": "c1", "name": "scroll" } },
+    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "call", "call": "c1", "name": "scroll", "arguments": [] } },
+    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "cancel" } },
+    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "turn", "id": "x" } }
+  ],
   "localDescriptor": [
     { "valid": true, "value": { "token": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff" } },
     { "valid": false, "value": { "token": "short" } }

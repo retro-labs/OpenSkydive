@@ -39,14 +39,17 @@ async fn wait_for(engine: &Engine, ready: impl Fn(&View) -> bool) -> View {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the isolated DSH host started by Tests/Integration/dsh-live.mjs"]
 async fn isolated_host_session_round_trips_and_accepts_cancel() {
-    let bridge = Bridge::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Integrations"));
+    let bridge = Arc::new(Bridge::new(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Integrations"),
+    ));
     let keys = Keys {
         pick: "P".into(),
         voice: "R".into(),
     };
     let engine = Engine::start(
         Arc::new(Fake::default()).platform(),
-        Arc::new(bridge),
+        bridge.clone(),
+        bridge,
         Arc::new(Headless),
         keys,
     );

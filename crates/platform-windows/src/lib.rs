@@ -19,7 +19,7 @@ mod uia;
 use std::sync::Arc;
 
 use openskydive_core::Failure;
-use openskydive_platform::{BoxFuture, Permissions, Platform, Recognizer, Sink, Speech};
+use openskydive_platform::{BoxFuture, Permissions, Platform, Recognizer, Sink, Speech, Tap};
 
 struct Windows;
 
@@ -34,6 +34,11 @@ impl Speech for Windows {
     // without ever calling the sink or touching the microphone, is the intended behavior.
     fn listen(&self, _locale: &str, _sink: Sink) -> BoxFuture<'static, Result<Box<dyn Send>, Failure>> {
         Box::pin(async { Err(Failure::from("Windows 版暂不支持本机听写，请直接输入文字")) })
+    }
+
+    // Microphone capture is part of the same open decision. The tap is never called.
+    fn record(&self, _rate: u32, _tap: Tap) -> BoxFuture<'static, Result<Box<dyn Send>, Failure>> {
+        Box::pin(async { Err(Failure::from("Windows 版暂不支持实时模型，请直接输入文字")) })
     }
 }
 

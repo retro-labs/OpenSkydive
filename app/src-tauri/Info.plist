@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>zh-Hans</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>将你主动开始听写时说的话转成草稿。</string>
+    <string>在你主动开始听写或实时语音时接收你说的话。</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>使用本机语音识别生成可编辑指令。</string>
 </dict>

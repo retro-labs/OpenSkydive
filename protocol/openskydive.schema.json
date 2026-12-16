@@ -171,6 +171,91 @@
         "text": { "type": "string" }
       }
     },
+    "realtimeRequest": {
+      "description": "Application to connector process, realtime model session. Only realtime is answered (id). The four notes have no id and are never answered. A result carries exactly one of output and error. data is base64: PCM16LE mono at the rate of the realtime request for audio, JPEG for frame.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["id", "method", "session", "provider", "key", "rate", "instructions", "tools"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string" },
+            "method": { "const": "realtime" },
+            "session": { "type": "string", "minLength": 1 },
+            "provider": { "enum": ["gemini", "openai"] },
+            "key": { "type": "string" },
+            "rate": { "type": "number", "minimum": 1 },
+            "model": { "type": "string" },
+            "baseUrl": { "type": "string" },
+            "instructions": { "type": "string" },
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name", "description"],
+                "additionalProperties": false,
+                "properties": {
+                  "name": { "type": "string", "minLength": 1 },
+                  "description": { "type": "string" },
+                  "parameters": { "type": "object" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["method", "session", "data"],
+          "additionalProperties": false,
+          "properties": {
+            "method": { "enum": ["audio", "frame"] },
+            "session": { "type": "string", "minLength": 1 },
+            "data": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["method", "session", "call", "name"],
+          "additionalProperties": false,
+          "properties": {
+            "method": { "const": "result" },
+            "session": { "type": "string", "minLength": 1 },
+            "call": { "type": "string" },
+            "name": { "type": "string" },
+            "output": { "type": "string" },
+            "error": { "type": "string" }
+          },
+          "oneOf": [{ "required": ["output"] }, { "required": ["error"] }]
+        },
+        {
+          "type": "object",
+          "required": ["method", "session"],
+          "additionalProperties": false,
+          "properties": { "method": { "const": "hangup" }, "session": { "type": "string", "minLength": 1 } }
+        }
+      ]
+    },
+    "realtimeEvent": {
+      "description": "Connector process to application. heard and reply carry the whole text of the current turn. closed is the last event of a session that ended by itself; error is absent when the service closed normally.",
+      "type": "object",
+      "required": ["event", "session", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "event": { "const": "realtime" },
+        "session": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["heard", "reply", "call", "cancel", "turn", "closed"] },
+        "text": { "type": "string" },
+        "call": { "type": "string" },
+        "name": { "type": "string" },
+        "arguments": { "type": "object" },
+        "error": { "type": "string" }
+      },
+      "allOf": [
+        { "if": { "properties": { "kind": { "enum": ["heard", "reply"] } } }, "then": { "required": ["text"] } },
+        { "if": { "properties": { "kind": { "const": "call" } } }, "then": { "required": ["call", "name", "arguments"] } },
+        { "if": { "properties": { "kind": { "const": "cancel" } } }, "then": { "required": ["call"] } }
+      ]
+    },
     "localDescriptor": {
       "description": "File <kind>-<12 hex>.json in the private directory. The endpoint is <name>.sock beside it, or the pipe \\\\.\\pipe\\openskydive-<name> on Windows.",
       "type": "object",

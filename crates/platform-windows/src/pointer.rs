@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use openskydive_core::Failure;
-use openskydive_platform::{BoxFuture, Input, Performed, Point, Pointer, Rect, Target};
+use openskydive_platform::{BoxFuture, Frame, Input, Performed, Point, Pointer, Rect, Target};
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint};
 use windows::Win32::System::Threading::{
@@ -123,11 +123,20 @@ fn region_around(cursor: POINT) -> Result<RECT, Failure> {
 }
 
 impl Pointer for Windows {
-    fn sample(&self) -> Result<Box<dyn Target>, Failure> {
+    fn sample(&self, at: Option<Point>) -> Result<Box<dyn Target>, Failure> {
         com::init();
-        let mut cursor = POINT::default();
-        // SAFETY: `cursor` is valid for writes.
-        unsafe { GetCursorPos(&mut cursor) }.map_err(|_| Failure::from("未找到指针"))?;
+        let cursor = match at {
+            Some(point) => POINT {
+                x: point.x.round() as i32,
+                y: point.y.round() as i32,
+            },
+            None => {
+                let mut cursor = POINT::default();
+                // SAFETY: `cursor` is valid for writes.
+                unsafe { GetCursorPos(&mut cursor) }.map_err(|_| Failure::from("未找到指针"))?;
+                cursor
+            }
+        };
         let region = region_around(cursor)?;
         let root = root_window(cursor);
         let automation =
@@ -196,6 +205,12 @@ impl Pointer for Windows {
         } else {
             Err("系统未接受滚轮输入".into())
         }
+    }
+
+    // Only the realtime model session looks at a whole display, and it cannot start here
+    // without a microphone. See `Speech::record` in this crate.
+    fn look(&self, _edge: u32) -> BoxFuture<'static, Result<Frame, Failure>> {
+        Box::pin(async { Err(Failure::from("Windows 版暂不支持实时模型")) })
     }
 }
 

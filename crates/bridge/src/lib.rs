@@ -16,7 +16,10 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use openskydive_core::Failure;
-use openskydive_engine::{Access, Connection, Connector, HostSession, Revision, ToolCall, ToolReply};
+use openskydive_engine::{
+    Access, Connection, Connector, HostSession, Line, Listener, Provider, Realtime, Revision, Said, Setup, Tool,
+    ToolCall, ToolReply,
+};
 use openskydive_platform::BoxFuture;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -65,13 +68,63 @@ enum Request {
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
-struct Envelope {
+struct Envelope<T = Request> {
     id: String,
     #[serde(flatten)]
-    request: Request,
+    request: T,
 }
 
-/// A response to a request, or a desktop event when `event` is set.
+fn empty(text: &&str) -> bool {
+    text.is_empty()
+}
+
+/// Opens a session with a realtime model service. Answered once the service is ready.
+#[derive(Serialize)]
+#[serde(tag = "method", rename = "realtime", rename_all = "camelCase")]
+struct Dial<'a> {
+    session: &'a str,
+    provider: Provider,
+    key: &'a str,
+    /// Sample rate of the sound that follows.
+    rate: u32,
+    #[serde(skip_serializing_if = "empty")]
+    model: &'a str,
+    #[serde(skip_serializing_if = "empty")]
+    base_url: &'a str,
+    instructions: &'a str,
+    tools: &'a [Tool],
+}
+
+/// What flows into an open realtime session. These lines carry no id and are never answered.
+#[derive(Serialize)]
+#[serde(tag = "method", rename_all = "lowercase")]
+enum Note<'a> {
+    /// Base64 of 16-bit little-endian mono samples.
+    Audio {
+        session: &'a str,
+        data: String,
+    },
+    /// Base64 JPEG.
+    Frame {
+        session: &'a str,
+        data: String,
+    },
+    Result {
+        session: &'a str,
+        call: &'a str,
+        name: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<&'a str>,
+    },
+    Hangup {
+        session: &'a str,
+    },
+}
+
+/// A response to a request, or an event when `event` is set: a desktop tool call, or
+/// something from a realtime session.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Incoming {
@@ -90,10 +143,17 @@ struct Incoming {
     x: Option<f64>,
     y: Option<f64>,
     label: Option<String>,
+    session: Option<String>,
+    kind: Option<String>,
+    call: Option<String>,
+    name: Option<String>,
+    arguments: Option<serde_json::Value>,
 }
 
 type Handler = Arc<dyn Fn(ToolCall) -> BoxFuture<'static, Result<ToolReply, Failure>> + Send + Sync>;
 type Waiters = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Incoming, Failure>>>>>;
+/// Who hears each open realtime session, by session id.
+type Listeners = Mutex<HashMap<String, Arc<dyn Fn(Said) + Send + Sync>>>;
 
 struct Process {
     lines: mpsc::UnboundedSender<String>,
@@ -105,10 +165,28 @@ struct Inner {
     environment: Vec<(OsString, OsString)>,
     process: Mutex<Option<Process>>,
     handler: Mutex<Option<Handler>>,
+    listeners: Listeners,
 }
 
 #[derive(Clone)]
 pub struct Bridge(Arc<Inner>);
+
+/// What a realtime event line says. `None` for one this version does not know.
+fn said(event: Incoming) -> Option<Said> {
+    Some(match event.kind?.as_str() {
+        "heard" => Said::Heard(event.text?),
+        "reply" => Said::Reply(event.text?),
+        "call" => Said::Call {
+            id: event.call?,
+            name: event.name?,
+            arguments: event.arguments?,
+        },
+        "cancel" => Said::Cancel(event.call?),
+        "turn" => Said::TurnEnded,
+        "closed" => Said::Closed(event.error.map(Failure)),
+        _ => return None,
+    })
+}
 
 fn exited() -> Failure {
     "连接器已退出，请重新连接".into()
@@ -164,6 +242,7 @@ impl Bridge {
             environment: Vec::new(),
             process: Mutex::default(),
             handler: Mutex::default(),
+            listeners: Mutex::default(),
         }))
     }
 
@@ -182,15 +261,17 @@ impl Bridge {
         *self.0.handler.lock().unwrap() = Some(Arc::new(handler));
     }
 
-    fn call(&self, request: Request) -> impl Future<Output = Result<Incoming, Failure>> + Send + use<> {
+    /// Sends a request and resolves with its answer. The line is written out here, so the
+    /// request may borrow.
+    fn call(&self, request: impl Serialize) -> BoxFuture<'static, Result<Incoming, Failure>> {
         let inner = self.0.clone();
-        async move {
-            let id = uuid::Uuid::new_v4().to_string();
-            let line = serde_json::to_string(&Envelope {
-                id: id.clone(),
-                request,
-            })
-            .map_err(|_| Failure::from("无法编码连接器请求"))?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let line = serde_json::to_string(&Envelope {
+            id: id.clone(),
+            request,
+        });
+        Box::pin(async move {
+            let line = line.map_err(|_| Failure::from("无法编码连接器请求"))?;
             let answer = {
                 let mut slot = inner.process.lock().unwrap();
                 let process = match &mut *slot {
@@ -203,11 +284,36 @@ impl Bridge {
                 answer
             };
             answer.await.map_err(|_| exited())?
-        }
+        })
     }
 }
 
 impl Inner {
+    /// Writes a line that expects no answer, when the connector runs. It is not started for one.
+    fn note(&self, note: &Note<'_>) {
+        if let (Ok(line), Some(process)) = (serde_json::to_string(note), &*self.process.lock().unwrap()) {
+            let _ = process.lines.send(line);
+        }
+    }
+
+    /// Passes a realtime event to whoever opened its session.
+    fn hear(&self, mut event: Incoming) {
+        let Some(session) = event.session.take() else { return };
+        let Some(said) = said(event) else { return };
+        let listener = {
+            let mut listeners = self.listeners.lock().unwrap();
+            if matches!(said, Said::Closed(_)) {
+                listeners.remove(&session)
+            } else {
+                listeners.get(&session).cloned()
+            }
+        };
+        // Called without the lock: the listener may hang up, which takes it again.
+        if let Some(listener) = listener {
+            listener(said);
+        }
+    }
+
     fn start(self: &Arc<Self>) -> Result<Process, Failure> {
         let paths = search_paths();
         let node = node(&paths).ok_or_else(|| Failure::from("找不到 Node.js，请安装 Node.js 22 或更新版本"))?;
@@ -262,7 +368,9 @@ impl Inner {
             let Ok(incoming) = serde_json::from_slice::<Incoming>(&line) else {
                 break true;
             };
-            if incoming.event.as_deref() == Some("desktop") {
+            if incoming.event.as_deref() == Some("realtime") {
+                self.hear(incoming);
+            } else if incoming.event.as_deref() == Some("desktop") {
                 let handler = self.handler.lock().unwrap().clone();
                 let lines = lines.clone();
                 tokio::spawn(async move {
@@ -287,6 +395,11 @@ impl Inner {
             }
             // Dropping the waiters reports the exit to every pending call.
             waiting.lock().unwrap().clear();
+        }
+        // Realtime sessions lived in the connector and ended with it.
+        let orphaned: Vec<_> = self.listeners.lock().unwrap().drain().collect();
+        for (_, listener) in orphaned {
+            listener(Said::Closed(Some(exited())));
         }
         if violated {
             let _ = child.kill().await;
@@ -333,6 +446,74 @@ async fn answer(event: Incoming, handler: Option<Handler>) -> Option<String> {
 fn mcp_config(node: &Path, script: &Path) -> Option<String> {
     let config = serde_json::json!({ "mcpServers": { "openskydive": { "command": node, "args": [script] } } });
     serde_json::to_string_pretty(&config).ok()
+}
+
+/// One open realtime session in the connector.
+struct Wire {
+    inner: Arc<Inner>,
+    session: String,
+}
+
+impl Line for Wire {
+    fn audio(&self, samples: &[i16]) {
+        let bytes: Vec<u8> = samples.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+        self.inner.note(&Note::Audio {
+            session: &self.session,
+            data: STANDARD.encode(bytes),
+        });
+    }
+
+    fn frame(&self, jpeg: &[u8]) {
+        self.inner.note(&Note::Frame {
+            session: &self.session,
+            data: STANDARD.encode(jpeg),
+        });
+    }
+
+    fn answer(&self, call: &str, name: &str, outcome: Result<&str, &str>) {
+        self.inner.note(&Note::Result {
+            session: &self.session,
+            call,
+            name,
+            output: outcome.ok(),
+            error: outcome.err(),
+        });
+    }
+}
+
+impl Drop for Wire {
+    fn drop(&mut self) {
+        // The listener goes first, so nothing is heard after the hang-up.
+        self.inner.listeners.lock().unwrap().remove(&self.session);
+        self.inner.note(&Note::Hangup { session: &self.session });
+    }
+}
+
+impl Realtime for Bridge {
+    fn open(&self, setup: Setup, listener: Listener) -> BoxFuture<'static, Result<Arc<dyn Line>, Failure>> {
+        let wire = Wire {
+            inner: self.0.clone(),
+            session: uuid::Uuid::new_v4().to_string(),
+        };
+        // Registered before the request leaves, so no event can arrive unheard. Dropping the
+        // wire on a failed or abandoned start takes it out again.
+        (self.0.listeners.lock().unwrap()).insert(wire.session.clone(), Arc::from(listener));
+        let access = &setup.access;
+        let call = self.call(Dial {
+            session: &wire.session,
+            provider: access.provider,
+            key: &access.key,
+            rate: access.provider.rate(),
+            model: &access.model,
+            base_url: &access.base_url,
+            instructions: &setup.instructions,
+            tools: &setup.tools,
+        });
+        Box::pin(async move {
+            call.await?;
+            Ok(Arc::new(wire) as Arc<dyn Line>)
+        })
+    }
 }
 
 impl Connector for Bridge {
@@ -403,10 +584,12 @@ impl Connector for Bridge {
 
 #[cfg(test)]
 mod tests {
+    use openskydive_core::Failure;
+    use openskydive_engine::{Provider, Said, Tool};
     use serde::Deserialize;
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
-    use super::{Envelope, Incoming};
+    use super::{Dial, Envelope, Incoming, Note, said};
 
     #[derive(Deserialize)]
     struct Sample {
@@ -420,6 +603,8 @@ mod tests {
         bridge_request: Vec<Sample>,
         bridge_response: Vec<Sample>,
         bridge_event: Vec<Sample>,
+        realtime_request: Vec<Sample>,
+        realtime_event: Vec<Sample>,
     }
 
     fn valid(samples: Vec<Sample>) -> impl Iterator<Item = Value> {
@@ -449,5 +634,92 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    fn dial<'a>(id: &str, session: &'a str, provider: Provider, model: &'a str, tools: &'a [Tool]) -> Value {
+        let request = Dial {
+            session,
+            provider,
+            key: "sample",
+            rate: provider.rate(),
+            model,
+            base_url: if model.is_empty() {
+                ""
+            } else {
+                "https://api.openai.com/v1"
+            },
+            instructions: "你是屏幕助手",
+            tools,
+        };
+        serde_json::to_value(Envelope { id: id.into(), request }).unwrap()
+    }
+
+    /// The valid samples are exactly what this side writes, and the Node.js tests hold them
+    /// against the schema the connector reads by.
+    #[test]
+    fn realtime_lines_are_the_protocol_samples() {
+        let samples: Samples = serde_json::from_str(include_str!("../../../protocol/samples.json")).unwrap();
+        let scroll = [Tool {
+            name: "scroll",
+            description: "滚动页面",
+            parameters: Some(json!({ "type": "object", "properties": {}, "required": [] })),
+        }];
+        let refresh = [Tool {
+            name: "refresh",
+            description: "刷新页面",
+            parameters: None,
+        }];
+        let result = |output, error| Note::Result {
+            session: "s1",
+            call: "c1",
+            name: "scroll",
+            output,
+            error,
+        };
+        let note = |note: Note<'_>| serde_json::to_value(note).unwrap();
+        let written = [
+            dial("r1", "s1", Provider::Gemini, "", &[]),
+            dial("r2", "s2", Provider::Openai, "gpt-realtime-2.1", &scroll),
+            dial("r6", "s3", Provider::Gemini, "", &refresh),
+            note(Note::Audio {
+                session: "s1",
+                data: "AAA=".into(),
+            }),
+            note(Note::Frame {
+                session: "s1",
+                data: "QQ==".into(),
+            }),
+            note(result(Some("正在向下滚动"), None)),
+            note(result(None, Some("滚动需要辅助功能权限"))),
+            note(Note::Hangup { session: "s1" }),
+        ];
+        assert_eq!(valid(samples.realtime_request).collect::<Vec<_>>(), written);
+
+        let heard: Vec<Said> = valid(samples.realtime_event)
+            .map(|value| {
+                let event: Incoming = serde_json::from_value(value.clone()).unwrap();
+                assert_eq!(
+                    (event.event.as_deref(), event.session.as_deref()),
+                    (Some("realtime"), Some("s1"))
+                );
+                said(event).unwrap_or_else(|| panic!("{value}"))
+            })
+            .collect();
+        assert_eq!(
+            heard,
+            [
+                Said::Heard("向下滚动".into()),
+                Said::Reply("好的".into()),
+                Said::Call {
+                    id: "c1".into(),
+                    name: "scroll".into(),
+                    arguments: json!({ "direction": "down" }),
+                },
+                Said::Cancel("c1".into()),
+                Said::TurnEnded,
+                Said::Closed(None),
+                Said::Closed(Some(Failure("Gemini Live 已断开 · 密钥无效".into()))),
+            ]
+        );
     }
 }

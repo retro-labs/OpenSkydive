@@ -249,7 +249,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     };
     let connector = Arc::new(bridge.clone());
     let window = Arc::new(Window(handle.clone()));
-    let engine = tauri::async_runtime::block_on(async { Engine::start(platform(), connector, window, keys) });
+    let engine =
+        tauri::async_runtime::block_on(async { Engine::start(platform(), connector.clone(), connector, window, keys) });
     let tools = engine.clone();
     bridge.serve(move |call| {
         let engine = tools.clone();

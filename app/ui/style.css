@@ -288,4 +288,13 @@ dialog p {
 
 dialog input[type="password"] {
   width: 100%;
+  margin-bottom: 8px;
+}
+
+[data-engine="local"] {
+  color: var(--muted);
+}
+
+.streaming {
+  color: var(--danger);
 }

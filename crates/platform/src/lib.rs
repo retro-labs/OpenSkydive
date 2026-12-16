@@ -9,6 +9,7 @@
 
 #[cfg(feature = "fake")]
 pub mod fake;
+mod resample;
 mod voice;
 
 use std::pin::Pin;
@@ -16,6 +17,7 @@ use std::sync::Arc;
 
 use openskydive_core::Failure;
 
+pub use resample::Resampler;
 pub use voice::VoiceGate;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -38,6 +40,15 @@ pub struct Rect {
     pub height: f64,
 }
 
+/// A picture of one display.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    pub jpeg: Vec<u8>,
+    /// The part of the desktop it shows, in the space of [`Point`]. A position in the picture
+    /// maps onto it proportionally.
+    pub area: Rect,
+}
+
 /// One input action on the sampled control. Annotations never reach the platform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input<'a> {
@@ -57,12 +68,16 @@ pub enum Performed {
 }
 
 pub trait Pointer: Send + Sync {
-    /// Samples what is under the pointer right now. Refuses password fields and this
-    /// application's own windows. Without an accessible control the target is position only.
-    fn sample(&self) -> Result<Box<dyn Target>, Failure>;
+    /// Samples what is under `at` right now, or under the pointer when `None`. Refuses
+    /// password fields and this application's own windows. Without an accessible control the
+    /// target is position only.
+    fn sample(&self, at: Option<Point>) -> Result<Box<dyn Target>, Failure>;
     /// Turns the wheel by about this many pixels over whatever is under the pointer, as the
     /// user's own mouse would. Positive moves towards the end of the content.
     fn wheel(&self, pixels: i32) -> Result<(), Failure>;
+    /// A picture of the display the pointer is on, pointer included, without this
+    /// application's windows, at most `edge` pixels on its longer side.
+    fn look(&self, edge: u32) -> BoxFuture<'static, Result<Frame, Failure>>;
 }
 
 /// A sampled pointer position that keeps its native window and control until dropped.
@@ -95,10 +110,24 @@ pub enum Heard {
 
 pub type Sink = Box<dyn Fn(Heard) + Send + Sync>;
 
+/// What an open microphone delivers when nothing on this machine recognizes the words.
+pub enum Sound {
+    /// As [`Heard::Voice`].
+    Voice(bool),
+    /// The next stretch of sound: 16-bit mono at the rate that was asked for.
+    Samples(Vec<i16>),
+}
+
+pub type Tap = Box<dyn Fn(Sound) + Send + Sync>;
+
 pub trait Speech: Send + Sync {
     /// Starts on-device dictation for a BCP 47 locale. Resolves once the microphone runs.
     /// Dropping the returned value stops capture, after which the sink is not called again.
     fn listen(&self, locale: &str, sink: Sink) -> BoxFuture<'static, Result<Box<dyn Send>, Failure>>;
+    /// Opens the microphone without recognizing anything and delivers what it picks up at
+    /// `rate` Hz, for a service that listens elsewhere. Resolves once the microphone runs.
+    /// Dropping the returned value stops capture, after which the tap is not called again.
+    fn record(&self, rate: u32, tap: Tap) -> BoxFuture<'static, Result<Box<dyn Send>, Failure>>;
 }
 
 pub trait Permissions: Send + Sync {

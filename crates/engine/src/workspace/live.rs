@@ -165,11 +165,8 @@ impl Workspace {
             self.ear.spoke = true;
             self.ear.tag = 0;
             // Nothing moves while someone talks, until the words say to go on.
-            if let Some(glide) = &mut self.glide {
-                glide.held_by_voice = true;
-                glide.apply();
+            if self.hold_wheel() {
                 self.ear.about_wheel = true;
-                self.status = "听到说话，滚动已暂停".into();
             }
         } else {
             self.ear.quiet_since = Some(Instant::now());
@@ -262,7 +259,9 @@ impl Workspace {
         note(&mut self.trace, format_args!("wheel {now:?}"));
         let before = std::mem::replace(&mut self.ear.acted, now);
         match self.ear.acted.as_ref().map(|(spoken, _)| spoken.clone()) {
-            Some(Spoken::Scroll { down, span }) => self.glide(down, span),
+            Some(Spoken::Scroll { down, span }) => {
+                self.glide(down, span);
+            }
             Some(Spoken::Stop) => {
                 if let Some(glide) = &mut self.glide {
                     glide.held_by_word = true;
@@ -344,8 +343,34 @@ impl Workspace {
         }
     }
 
+    /// Stops the wheel where it is because someone is talking. Returns whether a run is
+    /// under way.
+    pub(super) fn hold_wheel(&mut self) -> bool {
+        let Some(glide) = &mut self.glide else {
+            return false;
+        };
+        glide.held_by_voice = true;
+        glide.apply();
+        self.status = "听到说话，滚动已暂停".into();
+        true
+    }
+
+    /// Whether a voice holds a run of the wheel right now.
+    pub(super) fn wheel_held(&self) -> bool {
+        self.glide.as_ref().is_some_and(|glide| glide.held_by_voice)
+    }
+
+    /// Lets a wheel that a voice held turn again.
+    pub(super) fn release_wheel(&mut self) {
+        if let Some(glide) = self.glide.as_mut().filter(|glide| glide.held_by_voice) {
+            glide.held_by_voice = false;
+            glide.apply();
+            self.status = format!("继续{}", title(glide.down));
+        }
+    }
+
     /// A spoken stop with nothing moving: ends the request and keeps listening.
-    fn halt(&mut self) {
+    pub(super) fn halt(&mut self) {
         let active = self.active().is_some();
         self.session.stop();
         abort(&mut self.running);
@@ -354,11 +379,11 @@ impl Workspace {
         self.stopped(active, "已停止，仍在聆听");
     }
 
-    /// Starts a run in place of any other.
-    fn glide(&mut self, down: bool, span: Span) {
+    /// Starts a run in place of any other. Returns whether the wheel turns.
+    pub(super) fn glide(&mut self, down: bool, span: Span) -> bool {
         if !self.platform.permissions.accessibility(true) {
             self.status = "滚动需要辅助功能权限，请为 OpenSkydive 开启后再说一次".into();
-            return;
+            return false;
         }
         self.end_glide();
         let (pace, reach) = match span {
@@ -393,9 +418,10 @@ impl Workspace {
         } else {
             title(down).into()
         };
+        true
     }
 
-    fn pace(&mut self, step: isize) {
+    pub(super) fn pace(&mut self, step: isize) {
         let Some(glide) = &mut self.glide else { return };
         glide.pace = glide.pace.saturating_add_signed(step).min(PACES.len() - 1);
         glide.release();

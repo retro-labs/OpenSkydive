@@ -3,10 +3,11 @@ import { createInterface } from 'node:readline'
 import { randomUUID } from 'node:crypto'
 import { makeClient, sessions } from './clients.mjs'
 import { listen } from './dsh/socket.mjs'
+import { open as openRealtime } from './realtime.mjs'
 
 const emit = value => process.stdout.write(JSON.stringify(value) + '\n')
 const callbacks = new Map()
-let client, binding, active, desktop, connecting, stopping
+let client, binding, active, desktop, connecting, stopping, realtime
 function forward(command) {
   if (callbacks.size >= 8) throw Error('Desktop busy')
   const id = randomUUID()
@@ -28,8 +29,33 @@ async function stop() {
   stopping = Promise.resolve().then(() => client.stop()).finally(() => { stopping = undefined })
   return stopping
 }
+// Notes have no id and are never answered, not even on failure.
+const notes = new Set(['audio', 'frame', 'result', 'hangup'])
+function note(p) {
+  if (p.session !== realtime?.session) return
+  const live = realtime.live
+  switch (p.method) {
+    case 'audio': live?.audio(p.data); break
+    case 'frame': live?.frame(p.data); break
+    case 'result': live?.result(p); break
+    case 'hangup': realtime = undefined; live?.close(); break
+  }
+}
 async function handle(p) {
   switch (p.method) {
+    case 'realtime': {
+      const previous = realtime
+      realtime = undefined
+      previous?.live?.close()
+      const session = p.session
+      const entry = {session}
+      realtime = entry
+      try {
+        entry.live = await openRealtime(p, event => emit({event:'realtime', session, ...event}))
+      } catch (error) { if (realtime === entry) realtime = undefined; throw error }
+      if (realtime !== entry) { entry.live.close(); throw Error('实时会话已被取代') }
+      return {}
+    }
     case 'sessions': return {sessions: await sessions()}
     case 'desktop':
       if (!desktop) desktop = listen('desktop', p => p.tool === 'ping' ? {ok:true} : forward(p))
@@ -77,6 +103,10 @@ lines.on('line', async line => {
     if (p.method === 'answer') {
       callbacks.get(p.id)?.(p); callbacks.delete(p.id); return
     }
+    if (notes.has(p.method)) {
+      try { note(p) } catch {}
+      return
+    }
     const response = await handle(p)
     emit({ id:p.id, ...response })
   } catch (error) { emit({id:p?.id,error:String(error.message).slice(0,300)}) }
@@ -86,6 +116,7 @@ async function shutdown() {
   if (exiting) return
   exiting = true
   desktop?.close()
+  realtime?.live?.close()
   try { await stop() } catch {}
   client?.close()
   process.exit(0)

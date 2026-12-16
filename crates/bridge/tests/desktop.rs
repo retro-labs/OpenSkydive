@@ -91,7 +91,8 @@ async fn mcp_process_reaches_the_engine_only_through_an_explicit_share() {
         pick: "P".into(),
         voice: "R".into(),
     };
-    let engine = Engine::start(desk.platform(), Arc::new(bridge.clone()), Arc::new(Headless), keys);
+    let connector = Arc::new(bridge.clone());
+    let engine = Engine::start(desk.platform(), connector.clone(), connector, Arc::new(Headless), keys);
     let tools = engine.clone();
     bridge.serve(move |call| {
         let engine = tools.clone();

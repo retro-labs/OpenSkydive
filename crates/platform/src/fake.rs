@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use openskydive_core::Failure;
 
 use crate::{
-    BoxFuture, Heard, Input, Performed, Permissions, Platform, Point, Pointer, Recognizer, Rect, Sink, Speech, Target,
+    BoxFuture, Frame, Heard, Input, Performed, Permissions, Platform, Point, Pointer, Recognizer, Rect, Sink, Sound,
+    Speech, Tap, Target,
 };
 
 /// What the next sample returns.
@@ -42,16 +43,23 @@ pub struct Fake {
     pub spot: Mutex<Result<Spot, Failure>>,
     pub words: Mutex<Result<String, Failure>>,
     pub microphone: Mutex<Result<(), Failure>>,
+    /// The system is asking the user for the microphone and gets no answer: a start never
+    /// finishes.
+    pub asking: AtomicBool,
+    /// What the next look at the display returns.
+    pub frame: Mutex<Result<Frame, Failure>>,
     pub screen_capture: AtomicBool,
     pub accessibility: AtomicBool,
     wheeled: AtomicI64,
     desk: Arc<Desk>,
     sink: Arc<Mutex<Option<Sink>>>,
+    tap: Arc<Mutex<Option<(u32, Tap)>>>,
 }
 
 /// What sampled targets share with the test after they were handed to the engine.
 struct Desk {
     inputs: Mutex<Vec<String>>,
+    sampled: Mutex<Vec<Option<Point>>>,
 }
 
 impl Default for Fake {
@@ -60,13 +68,25 @@ impl Default for Fake {
             spot: Mutex::new(Ok(Spot::default())),
             words: Mutex::new(Ok("TOTAL 12345".into())),
             microphone: Mutex::new(Ok(())),
+            asking: AtomicBool::new(false),
+            frame: Mutex::new(Ok(Frame {
+                jpeg: vec![0xFF, 0xD8, 0x01, 0xFF, 0xD9],
+                area: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 2000.0,
+                    height: 1000.0,
+                },
+            })),
             screen_capture: AtomicBool::new(true),
             accessibility: AtomicBool::new(true),
             desk: Arc::new(Desk {
                 inputs: Mutex::default(),
+                sampled: Mutex::default(),
             }),
             wheeled: AtomicI64::new(0),
             sink: Arc::default(),
+            tap: Arc::default(),
         }
     }
 }
@@ -91,9 +111,30 @@ impl Fake {
         self.wheeled.load(Ordering::Relaxed)
     }
 
+    /// Where each sample was taken: `None` under the pointer, otherwise at the given place.
+    pub fn sampled(&self) -> Vec<Option<Point>> {
+        self.desk.sampled.lock().unwrap().clone()
+    }
+
     /// Whether dictation holds the microphone.
     pub fn listening(&self) -> bool {
         self.sink.lock().unwrap().is_some()
+    }
+
+    /// The rate a recording asked for, while one holds the microphone.
+    pub fn recording(&self) -> Option<u32> {
+        self.tap.lock().unwrap().as_ref().map(|(rate, _)| *rate)
+    }
+
+    /// Delivers sound to a recording. Returns false when nothing records.
+    pub fn sound(&self, sound: Sound) -> bool {
+        match &*self.tap.lock().unwrap() {
+            Some((_, tap)) => {
+                tap(sound);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Delivers a transcript or the end of recognition. Returns false when nothing listens.
@@ -114,8 +155,12 @@ struct FakeTarget {
 }
 
 impl Pointer for Fake {
-    fn sample(&self) -> Result<Box<dyn Target>, Failure> {
-        let spot = self.spot.lock().unwrap().clone()?;
+    fn sample(&self, at: Option<Point>) -> Result<Box<dyn Target>, Failure> {
+        let mut spot = self.spot.lock().unwrap().clone()?;
+        self.desk.sampled.lock().unwrap().push(at);
+        if let Some(at) = at {
+            spot.point = at;
+        }
         Ok(Box::new(FakeTarget {
             spot,
             desk: self.desk.clone(),
@@ -125,6 +170,11 @@ impl Pointer for Fake {
     fn wheel(&self, pixels: i32) -> Result<(), Failure> {
         self.wheeled.fetch_add(i64::from(pixels), Ordering::Relaxed);
         Ok(())
+    }
+
+    fn look(&self, _edge: u32) -> BoxFuture<'static, Result<Frame, Failure>> {
+        let frame = self.frame.lock().unwrap().clone();
+        Box::pin(async move { frame })
     }
 }
 
@@ -164,9 +214,10 @@ impl Recognizer for Fake {
     }
 }
 
-struct Microphone(Arc<Mutex<Option<Sink>>>);
+/// Holds the microphone until dropped.
+struct Microphone<T: Send>(Arc<Mutex<Option<T>>>);
 
-impl Drop for Microphone {
+impl<T: Send> Drop for Microphone<T> {
     fn drop(&mut self) {
         *self.0.lock().unwrap() = None;
     }
@@ -175,10 +226,28 @@ impl Drop for Microphone {
 impl Speech for Fake {
     fn listen(&self, _locale: &str, sink: Sink) -> BoxFuture<'static, Result<Box<dyn Send>, Failure>> {
         let ready = self.microphone.lock().unwrap().clone();
+        let asking = self.asking.load(Ordering::Relaxed);
         let slot = self.sink.clone();
         Box::pin(async move {
+            if asking {
+                std::future::pending::<()>().await;
+            }
             ready?;
             *slot.lock().unwrap() = Some(sink);
+            Ok(Box::new(Microphone(slot)) as Box<dyn Send>)
+        })
+    }
+
+    fn record(&self, rate: u32, tap: Tap) -> BoxFuture<'static, Result<Box<dyn Send>, Failure>> {
+        let ready = self.microphone.lock().unwrap().clone();
+        let asking = self.asking.load(Ordering::Relaxed);
+        let slot = self.tap.clone();
+        Box::pin(async move {
+            if asking {
+                std::future::pending::<()>().await;
+            }
+            ready?;
+            *slot.lock().unwrap() = Some((rate, tap));
             Ok(Box::new(Microphone(slot)) as Box<dyn Send>)
         })
     }
