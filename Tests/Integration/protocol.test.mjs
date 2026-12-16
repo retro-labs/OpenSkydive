@@ -22,6 +22,7 @@ const keywords = {
   maximum: (v, bound) => typeof v !== 'number' || v <= bound,
   minLength: (v, bound) => typeof v !== 'string' || [...v].length >= bound,
   maxLength: (v, bound) => typeof v !== 'string' || [...v].length <= bound,
+  maxItems: (v, bound) => !Array.isArray(v) || v.length <= bound,
   pattern: (v, source) => typeof v !== 'string' || new RegExp(source).test(v),
   required: (v, names) => !types.object(v) || names.every(name => name in v),
   properties: (v, rules) => !types.object(v) || Object.entries(rules).every(([k, rule]) => !(k in v) || accepts(v[k], rule)),

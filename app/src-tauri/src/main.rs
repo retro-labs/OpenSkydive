@@ -8,6 +8,7 @@
 #[cfg(not(any(target_os = "macos", windows)))]
 compile_error!("OpenSkydive runs on macOS and Windows");
 
+mod duplex;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -124,6 +125,15 @@ impl Shell for Window {
 
     fn send_draft(&self) {
         let _ = self.0.emit_to(MAIN, "send", ());
+    }
+
+    fn playback(&self, tag: u64, data: &str) {
+        let _ = self.0.emit_to(MAIN, "playback", (tag, data));
+    }
+
+    fn preview(&self, tag: u64, jpeg: &[u8]) {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let _ = self.0.emit_to(MAIN, "preview", (tag, STANDARD.encode(jpeg)));
     }
 
     fn copy(&self, text: &str) {
@@ -263,7 +273,23 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         chrome: OnceLock::new(),
     });
     for config in &app.config().app.windows {
-        WebviewWindowBuilder::from_config(&handle, config)?.build()?;
+        let builder = WebviewWindowBuilder::from_config(&handle, config)?;
+        #[cfg(target_os = "macos")]
+        let builder = if config.label == MAIN {
+            use tauri::window::{Effect, EffectsBuilder};
+            let glass = EffectsBuilder::new()
+                .effects([Effect::LiquidGlassRegular, Effect::Sidebar])
+                .build();
+            builder
+                .transparent(true)
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true)
+                .traffic_light_position(LogicalPosition::new(18., 21.))
+                .effects(glass)
+        } else {
+            builder
+        };
+        builder.build()?;
     }
 
     if let Some(overlay) = app.get_webview_window(OVERLAY) {
@@ -310,6 +336,8 @@ fn main() {
             choose_folder,
             environment,
             modal,
+            duplex::comni_status,
+            duplex::open_comni,
             fit
         ])
         .setup(setup)

@@ -27,6 +27,12 @@ Dictation and system permissions on macOS need the bundled app. On Windows the s
 6. Choose 连接 Agent (Connect Agent). Review the target description and optional image before sending. In single-step mode, a proposal requires one local confirmation. Each execution consumes the target.
 7. `Control+Option+Space` toggles the floating window. `Control+Option+.` stops local work, revokes sharing and requests remote cancellation where available.
 
+## Local video duplex (macOS)
+
+Open 视频双工. This requires Node.js 22+ and a separate Comni installation (MiniCPM-o 4.5, gateway bound to `127.0.0.1:8006`). If offline, 启动 Comni opens `~/.comni/local/start.command` in Terminal; only do this if you trust that script. Alternatively start the service yourself and refresh. Loading never starts capture.
+
+Choose 开始共享 and grant Screen Recording and Microphone access. The microphone and **the entire display under the pointer**, excluding OpenSkydive, go to the local model. Moving between displays changes the shared display. Use headphones. You can talk over the spoken reply; the preview shows sampled frames. This model has no desktop or Agent tools. 结束共享 or `Control+Option+.` ends the call without stopping the separate Comni service or replacing your live voice settings.
+
 ## Connections
 
 | Connection | Behavior |

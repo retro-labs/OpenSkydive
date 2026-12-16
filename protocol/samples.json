@@ -179,7 +179,41 @@
     { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "call", "call": "c1", "name": "scroll" } },
     { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "call", "call": "c1", "name": "scroll", "arguments": [] } },
     { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "cancel" } },
-    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "turn", "id": "x" } }
+    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "turn", "id": "x" } },
+    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "playback" } },
+    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "playback", "data": "" } }
+  ],
+  "comniRequest": [
+    {
+      "valid": true,
+      "value": {
+        "id": "c1",
+        "method": "realtime",
+        "session": "s1",
+        "provider": "comni",
+        "key": "",
+        "rate": 16000,
+        "instructions": "你是屏幕助手，回答简短",
+        "tools": []
+      }
+    },
+    { "valid": false, "value": { "method": "audio", "session": "s1", "data": "AAA=" } },
+    { "valid": false, "value": { "id": "c2", "method": "realtime", "session": "s1", "provider": "comni", "key": "", "rate": 16000, "baseUrl": "http://10.0.0.8:8006", "instructions": "x", "tools": [] } },
+    { "valid": false, "value": { "id": "c3", "method": "realtime", "session": "s1", "provider": "comni", "key": "", "rate": 16000, "model": "x", "instructions": "x", "tools": [] } },
+    { "valid": false, "value": { "id": "c4", "method": "realtime", "session": "s1", "provider": "comni", "key": "sk-secret", "rate": 16000, "instructions": "x", "tools": [] } },
+    { "valid": false, "value": { "id": "c5", "method": "realtime", "session": "s1", "provider": "comni", "key": "", "rate": 24000, "instructions": "x", "tools": [] } },
+    { "valid": false, "value": { "id": "c6", "method": "realtime", "session": "s1", "provider": "comni", "key": "", "rate": 16000, "instructions": "x", "tools": [{ "name": "scroll", "description": "滚动页面" }] } },
+    { "valid": false, "value": { "id": "c7", "method": "realtime", "session": "s1", "provider": "gemini", "key": "", "rate": 16000, "instructions": "x", "tools": [] } }
+  ],
+  "comniEvent": [
+    { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "reply", "text": "这是一个表格" } },
+    { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "playback", "data": "AAAAAAAAAD8=" } },
+    { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "turn" } },
+    { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "closed", "error": "Comni 已断开 · 上下文已满，请重新开始" } },
+    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "playback" } },
+    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "playback", "data": "not base64!" } },
+    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "heard", "text": "向下滚动" } },
+    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "call", "call": "c1", "name": "scroll", "arguments": {} } }
   ],
   "localDescriptor": [
     { "valid": true, "value": { "token": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff" } },

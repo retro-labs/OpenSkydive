@@ -5,7 +5,7 @@
 
 #![allow(dead_code)]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -92,7 +92,7 @@ impl Connector for Host {
 #[derive(Default)]
 struct Exchange {
     /// Gone once the engine hung up.
-    listener: Mutex<Option<Listener>>,
+    listener: Mutex<Option<Arc<Listener>>>,
     samples: AtomicUsize,
     frames: Mutex<Vec<Vec<u8>>>,
     answers: Mutex<Vec<(String, Result<String, String>)>>,
@@ -128,7 +128,21 @@ pub struct Service {
     pub refusal: Mutex<Option<Failure>>,
     /// Every setup it was called with.
     pub setups: Mutex<Vec<Setup>>,
+    /// Never answers the next calls, until false. A call given up on is counted in `abandoned`.
+    pub stall: AtomicBool,
+    pub abandoned: Arc<AtomicUsize>,
+    /// The listener of every call that was answered, in order, also after the engine hung up.
+    listeners: Arc<Mutex<Vec<Arc<Listener>>>>,
     exchange: Arc<Exchange>,
+}
+
+/// Counts a call that was dropped before it was answered.
+struct Abandon(Arc<AtomicUsize>);
+
+impl Drop for Abandon {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 impl Service {
@@ -146,6 +160,12 @@ impl Service {
             }
             None => false,
         }
+    }
+
+    /// Speaks for the model of the `n`th answered call, however long ago it was hung up.
+    pub fn say_late(&self, n: usize, said: Said) {
+        let listener = self.listeners.lock().unwrap()[n].clone();
+        listener(said);
     }
 
     pub fn call(&self, id: &str, name: &str, arguments: serde_json::Value) {
@@ -184,10 +204,18 @@ impl Realtime for Service {
         self.setups.lock().unwrap().push(setup);
         let refusal = self.refusal.lock().unwrap().clone();
         let exchange = self.exchange.clone();
+        let (abandoned, listeners) = (self.abandoned.clone(), self.listeners.clone());
+        let stall = self.stall.load(Ordering::Relaxed);
         Box::pin(async move {
+            if stall {
+                let _abandon = Abandon(abandoned);
+                std::future::pending::<()>().await;
+            }
             if let Some(failure) = refusal {
                 return Err(failure);
             }
+            let listener = Arc::new(listener);
+            listeners.lock().unwrap().push(listener.clone());
             *exchange.listener.lock().unwrap() = Some(listener);
             Ok(Arc::new(Wire(exchange)) as Arc<dyn Line>)
         })
@@ -199,6 +227,8 @@ pub struct Window {
     pub views: Mutex<Vec<View>>,
     pub annotations: Mutex<Vec<(Point, String)>>,
     pub reveals: Mutex<usize>,
+    pub playbacks: Mutex<Vec<(u64, String)>>,
+    pub previews: Mutex<Vec<(u64, Vec<u8>)>>,
     pub restored: Mutex<Vec<String>>,
     pub sends: Mutex<usize>,
 }
@@ -227,6 +257,14 @@ impl Shell for Window {
     }
 
     fn copy(&self, _text: &str) {}
+
+    fn playback(&self, tag: u64, data: &str) {
+        self.playbacks.lock().unwrap().push((tag, data.to_owned()));
+    }
+
+    fn preview(&self, tag: u64, jpeg: &[u8]) {
+        self.previews.lock().unwrap().push((tag, jpeg.to_vec()));
+    }
 }
 
 pub struct Bench {

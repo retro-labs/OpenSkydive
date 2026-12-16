@@ -4,11 +4,14 @@
 
 ### Changed
 
+- The floating panel uses the system Liquid Glass window material on recent Macs, with separate desktop assistant and video duplex controls.
+
 - The app is rebuilt as a Rust engine with a Tauri 2 window so one code base serves macOS and Windows. The macOS app keeps the 0.2.1 features and shortcuts and is now built with `make app` into `target/release/bundle/macos`.
 - Local plugin and MCP connections authenticate with a per-host token from the private directory. A host plugin or MCP entry from 0.2.x cannot reach a 0.3 app, so reload the plugin and copy the MCP configuration again.
 
 ### Added
 
+- Optional local screen and voice conversations on macOS with a separately installed Comni (MiniCPM-o 4.5). Check readiness, start sharing explicitly, preview the display and hear answers while speaking. This mode cannot operate the desktop.
 - Live voice session on macOS: the microphone stays open, 发送 submits the draft, and other words collect in the draft. Saying 停 stops the scrolling, or the current request when nothing scrolls.
 - Voice scrolling: saying 向下滚动 scrolls the window under the pointer until 停, starting while the sentence is still being spoken. 快一点 and 慢一点 change the pace, 一点 and 一页 scroll a fixed distance, any voice holds the scrolling at once, and a correction or a negation cancels it. It needs the Accessibility permission and no picked target. Its delay with a real microphone has not been measured yet.
 - Optional realtime model for the live voice session on macOS: choose Gemini Live or OpenAI Realtime in 设置 → 实时语音引擎 and enter your own API key. While the session is on, the microphone and pictures of the display go to that service, and the model can scroll, mark a place on screen, hand a task to the connected agent and, if allowed, propose a click or typing for you to confirm. Live voice stays offline unless a service is chosen. It has not been run against a real service yet.

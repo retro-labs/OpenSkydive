@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// The window draws the engine's view and sends commands back. It owns only the draft text.
+// The engine owns the session; the webview owns the draft and local media presentation.
+import { duplexPanel } from './duplex.js'
 
 const { invoke } = window.__TAURI__.core
 const { listen } = window.__TAURI__.event
@@ -7,7 +8,7 @@ const { listen } = window.__TAURI__.event
 const $ = id => document.getElementById(id)
 const command = (type, value) => invoke('command', { command: value === undefined ? { type } : { type, value } })
 const titles = { highlight: '圈出位置', click: '点击控件', type: '插入文字', scrollUp: '向上滚动', scrollDown: '向下滚动' }
-const engines = { gemini: 'Gemini', openai: 'OpenAI' }
+const engines = { gemini: 'Gemini', openai: 'OpenAI', comni: 'Comni' }
 const draft = $('draft')
 const dialog = $('connect')
 const engine = $('realtime')
@@ -30,7 +31,7 @@ function element(tag, className, text) {
 
 function fit() {
   const open = [dialog, engine].find(candidate => candidate.open)
-  const needed = Math.max($('app').offsetHeight, open ? open.offsetHeight + 48 : 0)
+  const needed = Math.min(screen.availHeight - 80, Math.max($('app').offsetHeight, open ? open.scrollHeight + 48 : 0))
   if (needed === height) return
   height = needed
   invoke('fit', { height: needed, viewport: window.innerHeight })
@@ -138,6 +139,7 @@ function render(next) {
   if (streaming) $('streaming').textContent = `${view.realtime.sees ? '声音和屏幕' : '声音'} → ${view.realtime.title}`
   $('connecting').hidden = !view.connecting
   renderConnect()
+  renderDuplex(view)
   fit()
 }
 
@@ -324,8 +326,14 @@ $('copy-mcp').onclick = () => {
   command('copyMcpConfig')
   closeMenu()
 }
+document.addEventListener('pointerdown', event => {
+  if (!$('settings').contains(event.target)) closeMenu()
+})
 window.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !dialog.open && !engine.open) command('stop')
+  if (event.key === 'Escape' && !dialog.open && !engine.open) {
+    closeMenu()
+    command('stop')
+  }
 })
 
 new ResizeObserver(fit).observe($('app'))
@@ -333,6 +341,8 @@ new ResizeObserver(fit).observe(dialog)
 new ResizeObserver(fit).observe(engine)
 
 const environment = await invoke('environment')
+document.body.classList.toggle('mac', environment.macos)
+const renderDuplex = await duplexPanel(environment.macos, command)
 for (const key of document.querySelectorAll('kbd[data-key]')) key.textContent = environment.keys[key.dataset.key]
 $('check-accessibility').hidden = !environment.macos
 

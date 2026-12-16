@@ -7,6 +7,8 @@ import { open as openRealtime } from './realtime.mjs'
 
 const emit = value => process.stdout.write(JSON.stringify(value) + '\n')
 const callbacks = new Map()
+// Playback queued in front of the application beyond this many bytes is dropped, never delayed.
+const LAGGING = 256 * 1024
 let client, binding, active, desktop, connecting, stopping, realtime
 function forward(command) {
   if (callbacks.size >= 8) throw Error('Desktop busy')
@@ -29,6 +31,11 @@ async function stop() {
   stopping = Promise.resolve().then(() => client.stop()).finally(() => { stopping = undefined })
   return stopping
 }
+// Ends a realtime session whether it is still connecting (queued, loading) or open.
+function hangup(entry) {
+  entry?.abort.abort()
+  entry?.live?.close()
+}
 // Notes have no id and are never answered, not even on failure.
 const notes = new Set(['audio', 'frame', 'result', 'hangup'])
 function note(p) {
@@ -38,22 +45,22 @@ function note(p) {
     case 'audio': live?.audio(p.data); break
     case 'frame': live?.frame(p.data); break
     case 'result': live?.result(p); break
-    case 'hangup': realtime = undefined; live?.close(); break
+    case 'hangup': hangup(realtime); realtime = undefined; break
   }
 }
 async function handle(p) {
   switch (p.method) {
     case 'realtime': {
-      const previous = realtime
-      realtime = undefined
-      previous?.live?.close()
+      hangup(realtime)
       const session = p.session
-      const entry = {session}
+      const entry = {session, abort:new AbortController()}
       realtime = entry
       try {
-        entry.live = await openRealtime(p, event => emit({event:'realtime', session, ...event}))
+        entry.live = await openRealtime(p, event => emit({event:'realtime', session, ...event}), {
+          signal:entry.abort.signal,
+          congested:() => process.stdout.writableLength > LAGGING
+        })
       } catch (error) { if (realtime === entry) realtime = undefined; throw error }
-      if (realtime !== entry) { entry.live.close(); throw Error('实时会话已被取代') }
       return {}
     }
     case 'sessions': return {sessions: await sessions()}
@@ -116,7 +123,7 @@ async function shutdown() {
   if (exiting) return
   exiting = true
   desktop?.close()
-  realtime?.live?.close()
+  hangup(realtime)
   try { await stop() } catch {}
   client?.close()
   process.exit(0)

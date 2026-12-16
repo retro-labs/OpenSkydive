@@ -16,8 +16,9 @@
         "label": "main",
         "create": false,
         "title": "OpenSkydive",
-        "width": 580,
-        "height": 330,
+        "width": 624,
+        "height": 362,
+        "center": true,
         "resizable": false,
         "maximizable": false,
         "alwaysOnTop": true

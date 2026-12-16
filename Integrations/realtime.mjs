@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Realtime model session over WebSocket: Gemini Live and OpenAI Realtime behind one small interface.
-const titles = { gemini: 'Gemini Live', openai: 'OpenAI Realtime' }
+// Realtime model session over WebSocket: Gemini Live, OpenAI Realtime and the local Comni behind one small interface.
+import { comni, refuse } from './comni.mjs'
+
+const services = {
+  gemini: { title: 'Gemini Live', hint: '请检查网络、密钥和模型', start: gemini },
+  openai: { title: 'OpenAI Realtime', hint: '请检查网络、密钥和模型', start: openai },
+  comni: { title: 'Comni', hint: '请确认本机 Comni 服务已启动', start: comni }
+}
 const decoder = new TextDecoder()
 const OPEN = 1
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const websocketUrl = url => url.replace(/^http/, 'ws')
 
 // Opens a socket and settles `link.ready` once the provider handler calls link.ok(); link.fail(reason) or the
-// shared time limit rejects it. After that, closes of this link go to onEnd.
-function dial(ctx, url, headers, onMessage, onEnd) {
+// time limit (default: the shared one) rejects it. `link.late()` may name the reason of a timeout.
+// After that, closes of this link go to onEnd.
+function dial(ctx, url, headers, onMessage, onEnd, limit = ctx.timeout) {
   const ws = new ctx.WS(url, { headers })
   ws.binaryType = 'arraybuffer'
   const link = { ws, live: false, reason: '' }
@@ -22,7 +29,7 @@ function dial(ctx, url, headers, onMessage, onEnd) {
   link.ready.catch(() => {})
   link.ok = () => settle(true)
   link.fail = reason => settle(false, reason)
-  timer = setTimeout(() => link.fail('连接超时'), ctx.timeout)
+  timer = setTimeout(() => link.fail(link.late?.() ?? '连接超时'), limit)
   ctx.links.add(link)
   ws.addEventListener('message', ({ data }) => {
     if (ctx.closed) return
@@ -219,23 +226,42 @@ function openai(ctx, setup) {
 }
 
 // setup: {provider, key, rate, model?, baseUrl?, instructions, tools}
+//   comni has no key, model, address or tools: the address is fixed in comni.mjs and refused here when given.
 // emit(event): receives the realtime events without `event` and `session`.
-// options: WebSocket (constructor, default globalThis.WebSocket), timeout (connect + setup limit in ms, default 15000).
+// options: WebSocket (constructor, default globalThis.WebSocket), timeout (connect + setup limit in ms, default 15000),
+//   queueTimeout (comni only: limit in ms for waiting in its queue and for the worker to load, default 120000),
+//   congested (comni only: () => true while the consumer lags and playback should be dropped),
+//   signal (AbortSignal: aborting while connecting closes the sockets and rejects).
 export async function open(setup, emit, options = {}) {
-  const title = Object.hasOwn(titles, setup.provider) ? titles[setup.provider] : undefined
-  if (!title) throw Error(`不支持的实时服务：${String(setup.provider).slice(0, 40)}`)
-  const key = typeof setup.key === 'string' ? setup.key.trim() : ''
-  if (!key) throw Error('请填写 API 密钥')
+  const service = Object.hasOwn(services, setup.provider) ? services[setup.provider] : undefined
+  if (!service) throw Error(`不支持的实时服务：${String(setup.provider).slice(0, 40)}`)
+  const { title, hint } = service
+  const { signal } = options
+  let key = ''
+  if (setup.provider === 'comni') {
+    const refusal = refuse(setup)
+    if (refusal) throw Error(refusal)
+  } else {
+    key = typeof setup.key === 'string' ? setup.key.trim() : ''
+    if (!key) throw Error('请填写 API 密钥')
+  }
+  const cancelled = () => Error('实时会话已取消')
+  if (signal?.aborted) throw cancelled()
   const needle = JSON.stringify(key).slice(1, -1)
-  const clean = text => text.split(key).join('***')
+  const clean = text => key ? text.split(key).join('***') : text
   const cap = text => clean(text).slice(0, 300)
   const ctx = {
     key, links: new Set(), closed: false,
     WS: options.WebSocket ?? globalThis.WebSocket,
     timeout: options.timeout ?? 15_000,
-    failure: reason => Object.assign(Error(cap(`无法连接 ${title}，请检查网络、密钥和模型${reason ? ' · ' + reason : ''}`)), { reason: clean(reason ?? '') }),
+    queueTimeout: options.queueTimeout ?? 120_000,
+    congested: options.congested,
+    dial: (...args) => dial(ctx, ...args),
+    send: sendJson,
+    failure: reason => Object.assign(Error(cap(`无法连接 ${title}，${hint}${reason ? ' · ' + reason : ''}`)), { reason: clean(reason ?? '') }),
     say(event) {
       if (ctx.closed) return
+      if (!key) return emit(event)
       const text = JSON.stringify(event)
       emit(text.includes(needle) ? JSON.parse(text.split(needle).join('***')) : event)
     },
@@ -251,8 +277,11 @@ export async function open(setup, emit, options = {}) {
     ctx.closed = true
     for (const link of ctx.links) link.ws.close()
   }
-  const session = (setup.provider === 'gemini' ? gemini : openai)(ctx, setup)
-  try { await session.ready } catch (error) { stop(); throw error }
-  const guard = action => (...args) => { if (!ctx.closed) action(...args) }
+  const session = service.start(ctx, setup)
+  const abort = () => stop()
+  signal?.addEventListener('abort', abort, { once: true })
+  try { await session.ready } catch (error) { stop(); throw signal?.aborted ? cancelled() : error } finally { signal?.removeEventListener('abort', abort) }
+  if (signal?.aborted) { stop(); throw cancelled() }
+  const guard = action => (...args) => { if (!ctx.closed) action?.(...args) }
   return { audio: guard(session.audio), frame: guard(session.frame), result: guard(session.result), close: stop }
 }

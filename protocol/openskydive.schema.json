@@ -172,7 +172,7 @@
       }
     },
     "realtimeRequest": {
-      "description": "Application to connector process, realtime model session. Only realtime is answered (id). The four notes have no id and are never answered. A result carries exactly one of output and error. data is base64: PCM16LE mono at the rate of the realtime request for audio, JPEG for frame.",
+      "description": "Application to connector process, realtime model session. Only realtime is answered (id), with an error when the session was hung up or replaced before it opened. The four notes have no id and are never answered. A result carries exactly one of output and error. data is base64: PCM16LE mono at the rate of the realtime request for audio, JPEG for frame. Provider comni is the local Comni: see comniRequest.",
       "oneOf": [
         {
           "type": "object",
@@ -182,7 +182,7 @@
             "id": { "type": "string" },
             "method": { "const": "realtime" },
             "session": { "type": "string", "minLength": 1 },
-            "provider": { "enum": ["gemini", "openai"] },
+            "provider": { "enum": ["gemini", "openai", "comni"] },
             "key": { "type": "string" },
             "rate": { "type": "number", "minimum": 1 },
             "model": { "type": "string" },
@@ -236,24 +236,52 @@
       ]
     },
     "realtimeEvent": {
-      "description": "Connector process to application. heard and reply carry the whole text of the current turn. closed is the last event of a session that ended by itself; error is absent when the service closed normally.",
+      "description": "Connector process to application. heard and reply carry the whole text of the current turn. playback carries speech of the model: data is base64 of little-endian Float32 mono samples at 24000 Hz, whole samples within [-1, 1], one piece after another in order; pieces may be dropped when the application lags. closed is the last event of a session that ended by itself; error is absent when the service closed normally.",
       "type": "object",
       "required": ["event", "session", "kind"],
       "additionalProperties": false,
       "properties": {
         "event": { "const": "realtime" },
         "session": { "type": "string", "minLength": 1 },
-        "kind": { "enum": ["heard", "reply", "call", "cancel", "turn", "closed"] },
+        "kind": { "enum": ["heard", "reply", "call", "cancel", "turn", "playback", "closed"] },
         "text": { "type": "string" },
         "call": { "type": "string" },
         "name": { "type": "string" },
         "arguments": { "type": "object" },
+        "data": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9+/]+={0,2}$" },
         "error": { "type": "string" }
       },
       "allOf": [
         { "if": { "properties": { "kind": { "enum": ["heard", "reply"] } } }, "then": { "required": ["text"] } },
         { "if": { "properties": { "kind": { "const": "call" } } }, "then": { "required": ["call", "name", "arguments"] } },
-        { "if": { "properties": { "kind": { "const": "cancel" } } }, "then": { "required": ["call"] } }
+        { "if": { "properties": { "kind": { "const": "cancel" } } }, "then": { "required": ["call"] } },
+        { "if": { "properties": { "kind": { "const": "playback" } } }, "then": { "required": ["data"] } }
+      ]
+    },
+    "comniRequest": {
+      "description": "The realtime request for the local Comni. The connector only ever connects to ws://127.0.0.1:8006 and refuses a request that names a model or an address. The request has an empty key, no model, no baseUrl and no tools; audio is PCM16LE mono at 16000 Hz; the first voice is held until a frame has arrived.",
+      "allOf": [
+        { "$ref": "#/$defs/realtimeRequest" },
+        {
+          "type": "object",
+          "required": ["method", "provider"],
+          "properties": {
+            "method": { "const": "realtime" },
+            "provider": { "const": "comni" },
+            "key": { "maxLength": 0 },
+            "rate": { "const": 16000 },
+            "model": { "maxLength": 0 },
+            "baseUrl": { "maxLength": 0 },
+            "tools": { "maxItems": 0 }
+          }
+        }
+      ]
+    },
+    "comniEvent": {
+      "description": "What the local Comni says: the text of the model's turn so far, playback, the end of its turn and the end of the session. It never hears, calls or cancels.",
+      "allOf": [
+        { "$ref": "#/$defs/realtimeEvent" },
+        { "type": "object", "properties": { "kind": { "enum": ["reply", "turn", "playback", "closed"] } } }
       ]
     },
     "localDescriptor": {

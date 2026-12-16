@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Both windows only listen for events from the engine. Everything else goes through the application's own commands.",
   "windows": ["main", "overlay"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

@@ -16,6 +16,9 @@ use serde_json::Value;
 pub enum Provider {
     Gemini,
     Openai,
+    /// The Comni duplex model on this machine. It hears and sees and answers in sound, and
+    /// has no tools.
+    Comni,
 }
 
 impl Provider {
@@ -23,13 +26,14 @@ impl Provider {
         match self {
             Provider::Gemini => "Gemini Live",
             Provider::Openai => "OpenAI Realtime",
+            Provider::Comni => "Comni 本机",
         }
     }
 
     /// The sample rate of the sound it takes.
     pub fn rate(self) -> u32 {
         match self {
-            Provider::Gemini => 16_000,
+            Provider::Gemini | Provider::Comni => 16_000,
             Provider::Openai => 24_000,
         }
     }
@@ -48,6 +52,23 @@ pub struct RealtimeAccess {
     /// Whether the model may propose clicks and typing. Each one still waits for the user.
     #[serde(default)]
     pub acts: bool,
+}
+
+impl RealtimeAccess {
+    /// The only setup Comni runs in: on this machine, no credentials, never acting.
+    pub(crate) fn comni() -> Self {
+        Self {
+            provider: Provider::Comni,
+            key: String::new(),
+            model: String::new(),
+            base_url: String::new(),
+            acts: false,
+        }
+    }
+
+    pub(crate) fn is_comni(&self) -> bool {
+        self.provider == Provider::Comni
+    }
 }
 
 // Commands are printed when debugging. The key must not be.
@@ -85,6 +106,9 @@ pub enum Said {
     Heard(String),
     /// The model's words in this turn so far.
     Reply(String),
+    /// A piece of the model's voice, as base64 of 32-bit float little-endian mono samples at
+    /// 24 kHz. Only Comni speaks this way; the other services answer in words.
+    Playback(String),
     /// The model asks for a tool. Answer with [`Line::answer`] under the same id.
     Call { id: String, name: String, arguments: Value },
     /// The service withdrew a call because the user spoke on.
@@ -107,7 +131,7 @@ pub trait Realtime: Send + Sync {
 pub trait Line: Send + Sync {
     /// 16-bit mono at the provider's [`Provider::rate`].
     fn audio(&self, samples: &[i16]);
-    /// A JPEG of the display.
+    /// A JPEG of the display. Comni gets one about every second, changed or not.
     fn frame(&self, jpeg: &[u8]);
     /// The outcome of a [`Said::Call`]: what happened, or why it did not.
     fn answer(&self, call: &str, name: &str, outcome: Result<&str, &str>);

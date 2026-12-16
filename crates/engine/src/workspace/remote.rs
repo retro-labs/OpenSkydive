@@ -253,6 +253,27 @@ fn clip(text: &str, limit: usize) -> String {
     text.trim().chars().take(limit).collect()
 }
 
+/// What Comni is told. It answers aloud, so it is asked to be brief, and it has no tools.
+const COMNI_INSTRUCTIONS: &str = "你是 OpenSkydive 的本机屏幕语音助手，能实时听到用户说话，并且每秒收到一张用户屏幕的截图，最新的一张就是当前画面，画面里的箭头是鼠标指针。\n\
+     用简短的中文口语回答，一两句话以内，先说重点。只回答用户问到的内容，不要念坐标，不要说画面里没有的东西。\n\
+     你不能操作电脑，不能点击、输入或滚动。用户让你操作时，告诉他需要自己动手，并说明怎么做。\n\
+     不是对你说的话、没听清的话不要回应。";
+
+/// The last [`REPLY_LIMIT`] code points of a reply as one line, led by … when cut. What the
+/// model said last is what is going on. `None` when nothing is left of it.
+fn latest(reply: &str) -> Option<String> {
+    let line = reply.split_whitespace().collect::<Vec<_>>().join(" ");
+    let count = line.chars().count();
+    match count {
+        0 => None,
+        1..=REPLY_LIMIT => Some(line),
+        _ => Some(format!(
+            "…{}",
+            line.chars().skip(count - (REPLY_LIMIT - 1)).collect::<String>()
+        )),
+    }
+}
+
 /// A reply as one short line. `None` when nothing is left of it.
 fn brief(reply: &str) -> Option<String> {
     let line = reply.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -266,6 +287,11 @@ impl Workspace {
             self.stop_voice();
         }
         match access {
+            // Comni takes no key, model, address or tools, whatever it was given.
+            Some(access) if access.is_comni() => {
+                self.status = "实时语音将使用本机 Comni，声音和屏幕画面只发送给本机服务，它不能操作电脑".into();
+                self.remote = Some(RealtimeAccess::comni());
+            }
             Some(access) if access.key.trim().is_empty() => {
                 self.remote = None;
                 self.status = "没有填写 API 密钥，实时语音仍使用本机口令".into();
@@ -292,13 +318,27 @@ impl Workspace {
         };
         let permissions = &self.platform.permissions;
         let sees = permissions.screen_capture(false) || permissions.screen_capture(true);
-        self.status = format!("正在连接 {}…", access.provider.title());
-        let agent = self.link.is_some();
-        let setup = Setup {
-            instructions: instructions(sees, access.acts, agent),
-            tools: tools(sees, access.acts, agent),
-            access,
+        let setup = if access.is_comni() {
+            // It lives on seeing the display, so there is no listening-only session.
+            if !sees {
+                self.stop_voice();
+                self.status = "Comni 需要屏幕录制权限，请在系统设置中允许后重新打开应用".into();
+                return;
+            }
+            Setup {
+                instructions: COMNI_INSTRUCTIONS.into(),
+                tools: Vec::new(),
+                access: RealtimeAccess::comni(),
+            }
+        } else {
+            let agent = self.link.is_some();
+            Setup {
+                instructions: instructions(sees, access.acts, agent),
+                tools: tools(sees, access.acts, agent),
+                access,
+            }
         };
+        self.status = format!("正在连接 {}…", setup.access.provider.title());
         let tx = self.tx.clone();
         let opening = self.realtime.open(
             setup,
@@ -308,13 +348,13 @@ impl Workspace {
                 }
             }),
         );
-        self.spawn(async move {
+        self.dialing = Some(self.spawn(async move {
             Msg::Dialed {
                 tag,
                 sees,
                 result: opening.await,
             }
-        });
+        }));
     }
 
     pub(super) fn dialed(&mut self, tag: u64, sees: bool, result: Result<Arc<dyn Line>, Failure>) {
@@ -371,7 +411,9 @@ impl Workspace {
     pub(super) fn answered(&mut self, tag: u64) -> String {
         self.glance(tag);
         let title = self.remote.as_ref().map_or("", |access| access.provider.title());
-        if self.call.as_ref().is_some_and(|call| call.sees) {
+        if self.remote.as_ref().is_some_and(RealtimeAccess::is_comni) {
+            "Comni 正在听和看：声音和屏幕画面只发送给本机服务".to_owned()
+        } else if self.call.as_ref().is_some_and(|call| call.sees) {
             format!("实时语音已开启，声音和屏幕画面正在发送给 {title}")
         } else {
             format!("实时语音已开启，声音正在发送给 {title}。没有屏幕录制权限，它看不到屏幕")
@@ -385,11 +427,13 @@ impl Workspace {
             return;
         }
         let busy = self.glide.is_some() || self.gate.pending().is_some();
+        let comni = self.remote.as_ref().is_some_and(RealtimeAccess::is_comni);
         let Some(call) = self.call.as_mut().filter(|call| call.sees) else {
             return;
         };
         let attentive = busy || call.speaking || call.voiced.is_some_and(|at| at.elapsed() < ATTENTIVE);
-        let due = (attentive || call.glances.is_multiple_of(IDLE_GLANCES)) && !call.looking;
+        // Comni takes the display continuously, also while nothing is going on.
+        let due = (comni || attentive || call.glances.is_multiple_of(IDLE_GLANCES)) && !call.looking;
         call.glances += 1;
         call.looking |= due;
         if due {
@@ -408,6 +452,7 @@ impl Workspace {
     }
 
     pub(super) fn looked(&mut self, tag: u64, result: Result<Frame, Failure>) {
+        let comni = self.remote.as_ref().is_some_and(RealtimeAccess::is_comni);
         let (true, Some(call)) = (tag == self.voice_tag, &mut self.call) else {
             return;
         };
@@ -418,17 +463,30 @@ impl Workspace {
                 let mut hasher = DefaultHasher::new();
                 frame.jpeg.hash(&mut hasher);
                 let hash = hasher.finish();
-                if call.shown != Some(hash) {
+                let changed = call.shown != Some(hash);
+                if comni {
+                    // Its picture of the display is as old as the last one it got.
                     call.line.frame(&frame.jpeg);
-                    call.shown = Some(hash);
+                    if changed {
+                        self.shell.preview(tag, &frame.jpeg);
+                    }
+                } else if changed {
+                    call.line.frame(&frame.jpeg);
                 }
+                call.shown = Some(hash);
                 call.seen = Some(frame.area);
             }
             Err(failure) => {
                 call.failed_looks += 1;
                 if call.failed_looks >= BLIND_AFTER {
-                    call.sees = false;
-                    self.status = format!("实时模型看不到屏幕了 · {failure}");
+                    if comni {
+                        // Without the display there is nothing for it to answer about.
+                        self.stop_voice();
+                        self.status = format!("屏幕捕获持续失败，Comni 已结束 · {failure}");
+                    } else {
+                        call.sees = false;
+                        self.status = format!("实时模型看不到屏幕了 · {failure}");
+                    }
                 }
             }
         }
@@ -472,7 +530,15 @@ impl Workspace {
         let (true, Some(call)) = (tag == self.voice_tag, &self.call) else {
             return;
         };
+        let comni = self.remote.as_ref().is_some_and(RealtimeAccess::is_comni);
         match said {
+            // Comni has no tools. Whatever asks for one is not heard, and nothing answers it.
+            Said::Call { .. } | Said::Cancel(_) if comni => {}
+            Said::Playback(data) => {
+                if comni && !data.is_empty() && self.stream_id() == Some(tag) {
+                    self.shell.playback(tag, &data);
+                }
+            }
             Said::Heard(text) => {
                 note(&mut self.trace, format_args!("heard {text}"));
                 // The user spoke over a turning wheel and the words so far say stop. That
@@ -486,7 +552,7 @@ impl Workspace {
             }
             Said::Reply(text) => {
                 note(&mut self.trace, format_args!("reply {text}"));
-                if let Some(text) = brief(&text) {
+                if let Some(text) = if comni { latest(&text) } else { brief(&text) } {
                     self.status = text;
                 }
             }

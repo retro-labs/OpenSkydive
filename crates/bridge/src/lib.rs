@@ -148,6 +148,8 @@ struct Incoming {
     call: Option<String>,
     name: Option<String>,
     arguments: Option<serde_json::Value>,
+    /// Base64 of Comni's voice, in a `playback` event.
+    data: Option<String>,
 }
 
 type Handler = Arc<dyn Fn(ToolCall) -> BoxFuture<'static, Result<ToolReply, Failure>> + Send + Sync>;
@@ -176,6 +178,7 @@ fn said(event: Incoming) -> Option<Said> {
     Some(match event.kind?.as_str() {
         "heard" => Said::Heard(event.text?),
         "reply" => Said::Reply(event.text?),
+        "playback" => Said::Playback(event.data?),
         "call" => Said::Call {
             id: event.call?,
             name: event.name?,
@@ -605,6 +608,8 @@ mod tests {
         bridge_event: Vec<Sample>,
         realtime_request: Vec<Sample>,
         realtime_event: Vec<Sample>,
+        comni_request: Vec<Sample>,
+        comni_event: Vec<Sample>,
     }
 
     fn valid(samples: Vec<Sample>) -> impl Iterator<Item = Value> {
@@ -634,6 +639,58 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    /// What Rust writes for Comni is the valid sample, and what the connector sends for it is
+    /// read as the engine expects. The invalid ones are the connector's to refuse.
+    #[test]
+    fn comni_lines_are_the_protocol_samples() {
+        let samples: Samples = serde_json::from_str(include_str!("../../../protocol/samples.json")).unwrap();
+        let request = Dial {
+            session: "s1",
+            provider: Provider::Comni,
+            key: "",
+            rate: Provider::Comni.rate(),
+            model: "",
+            base_url: "",
+            instructions: "你是屏幕助手，回答简短",
+            tools: &[],
+        };
+        let written = serde_json::to_value(Envelope {
+            id: "c1".into(),
+            request,
+        })
+        .unwrap();
+        assert_eq!(valid(samples.comni_request).collect::<Vec<_>>(), [written]);
+
+        let heard: Vec<Option<Said>> = valid(samples.comni_event)
+            .map(|value| said(serde_json::from_value::<Incoming>(value).unwrap()))
+            .collect();
+        assert_eq!(
+            heard,
+            [
+                Some(Said::Reply("这是一个表格".into())),
+                Some(Said::Playback("AAAAAAAAAD8=".into())),
+                Some(Said::TurnEnded),
+                Some(Said::Closed(Some(Failure(
+                    "Comni 已断开 · 上下文已满，请重新开始".into()
+                )))),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_voice_of_comni_is_heard_as_it_came() {
+        let event = |value: Value| said(serde_json::from_value::<Incoming>(value).unwrap());
+        assert_eq!(
+            event(json!({ "event": "realtime", "session": "s1", "kind": "playback", "data": "AACAPw==" })),
+            Some(Said::Playback("AACAPw==".into()))
+        );
+        // A voice without sound is nothing to play.
+        assert_eq!(
+            event(json!({ "event": "realtime", "session": "s1", "kind": "playback" })),
+            None
+        );
     }
 
     fn dial<'a>(id: &str, session: &'a str, provider: Provider, model: &'a str, tools: &'a [Tool]) -> Value {

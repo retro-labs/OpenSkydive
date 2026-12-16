@@ -237,8 +237,12 @@ pub(crate) struct Workspace {
     realtime: Arc<dyn Realtime>,
     /// The service the user chose for the live voice session. `None` keeps it on this machine.
     remote: Option<RealtimeAccess>,
+    /// What `remote` was before a Comni session took its place, until that ends.
+    stashed: Option<Option<RealtimeAccess>>,
     /// The session with it, while one is open.
     call: Option<remote::Call>,
+    /// Setting up that session. Dropped, it hangs up even before the service has answered.
+    dialing: Option<AbortHandle>,
     trace: Option<Trace>,
     running: Option<AbortHandle>,
     capture: Option<AbortHandle>,
@@ -288,7 +292,9 @@ impl Workspace {
             connector,
             realtime,
             remote: None,
+            stashed: None,
             call: None,
+            dialing: None,
             shell,
             keys,
             tx,
@@ -373,6 +379,7 @@ impl Workspace {
                 acts: access.acts,
                 streaming: matches!(self.voice, Voice::On { mode: Mode::Remote, .. }),
                 sees: self.call.as_ref().is_some_and(|call| call.sees),
+                stream_id: self.stream_id(),
             }),
             dictation: self.dictation.clone(),
             locale: self.locale.clone(),
@@ -398,6 +405,12 @@ impl Workspace {
             Voice::Off => None,
             Voice::Starting(mode) | Voice::On { mode, .. } => Some(mode),
         }
+    }
+
+    /// The stream of Comni's voice, while the microphone goes to it.
+    fn stream_id(&self) -> Option<u64> {
+        let comni = self.remote.as_ref().is_some_and(RealtimeAccess::is_comni);
+        (comni && matches!(self.voice, Voice::On { mode: Mode::Remote, .. })).then_some(self.voice_tag)
     }
 
     /// Whether the live voice session is on, whatever it runs on.
@@ -605,6 +618,13 @@ impl Workspace {
             } else {
                 Mode::Live
             }),
+            Command::ToggleDuplex => self.toggle_duplex(),
+            Command::EndDuplex => {
+                if self.live() && self.remote.as_ref().is_some_and(RealtimeAccess::is_comni) {
+                    self.stop_voice();
+                    self.status = "视频双工已结束".into();
+                }
+            }
             Command::Realtime(access) => self.choose(access),
             Command::Locale(locale) => self.locale = locale,
             Command::Capture(enabled) => {
@@ -672,6 +692,11 @@ impl Workspace {
         // The microphone goes first: its tap holds the line too.
         self.voice = Voice::Off;
         self.call = None;
+        abort(&mut self.dialing);
+        // A Comni session ends with the choice that stood before it.
+        if let Some(chosen) = self.stashed.take() {
+            self.remote = chosen;
+        }
         self.end_glide();
         self.ear = live::Ear::default();
     }
@@ -714,6 +739,22 @@ impl Workspace {
                 result: start.await,
             }
         });
+    }
+
+    /// Ends the Comni session when one runs. Otherwise ends whatever the microphone is on and
+    /// starts one, with the chosen service put aside until it ends, however it ends.
+    fn toggle_duplex(&mut self) {
+        if self.live() && self.remote.as_ref().is_some_and(RealtimeAccess::is_comni) {
+            self.stop_voice();
+            self.status = "实时语音已结束".into();
+            return;
+        }
+        self.stop_voice();
+        if !self.remote.as_ref().is_some_and(RealtimeAccess::is_comni) {
+            let chosen = self.remote.replace(RealtimeAccess::comni());
+            self.stashed = Some(chosen);
+        }
+        self.toggle_voice(Mode::Remote);
     }
 
     fn connect(&mut self, access: Access, done: oneshot::Sender<Result<(), Failure>>) {

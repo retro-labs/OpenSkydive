@@ -2488,6 +2488,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 name = "openskydive"
 version = "0.3.0"
 dependencies = [
+ "base64 0.22.1",
  "objc2-app-kit",
  "openskydive-bridge",
  "openskydive-core",
@@ -2495,6 +2496,7 @@ dependencies = [
  "openskydive-platform",
  "openskydive-platform-macos",
  "openskydive-platform-windows",
+ "reqwest",
  "serde",
  "serde_json",
  "tauri",

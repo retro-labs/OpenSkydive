@@ -169,6 +169,11 @@ pub trait Shell: Send + Sync {
     /// Submits the window's draft, because the user said so.
     fn send_draft(&self);
     fn copy(&self, text: &str);
+    /// A piece of the Comni voice for the stream `tag`, base64 of 32-bit float little-endian
+    /// mono samples at 24 kHz. Only called while [`RealtimeView::stream_id`] is `Some(tag)`.
+    fn playback(&self, _tag: u64, _data: &str) {}
+    /// A JPEG of what Comni is being shown, for the stream `tag`. Called when it changes.
+    fn preview(&self, _tag: u64, _jpeg: &[u8]) {}
 }
 
 /// How the shell names the global shortcuts in status text.
@@ -190,6 +195,11 @@ pub enum Command {
     ToggleVoice,
     /// Starts or ends the live voice session.
     ToggleLive,
+    /// Ends the local Comni session when one runs, otherwise starts one, whatever service is
+    /// chosen for the live voice session. That choice is back as it was once Comni ends.
+    ToggleDuplex,
+    /// A stale stop button must never start another capture.
+    EndDuplex,
     /// Chooses what the live voice session runs on: a realtime model service, or with `None`
     /// the rules on this machine.
     Realtime(Option<RealtimeAccess>),
@@ -247,6 +257,8 @@ pub struct RealtimeView {
     pub streaming: bool,
     /// So are pictures of the display.
     pub sees: bool,
+    /// Names the Comni voice stream, for [`Shell::playback`]. Only while Comni is streaming.
+    pub stream_id: Option<u64>,
 }
 
 /// Everything a window needs to draw. Rendered again whenever it changes.
