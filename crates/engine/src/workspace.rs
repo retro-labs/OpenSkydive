@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+mod live;
+
 use std::fmt::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
 use openskydive_core::{
-    AgentSession, DesktopAction, DesktopGate, DesktopIntent, Failure, RequestId, SessionBinding, SessionState,
+    AgentSession, DesktopAction, DesktopGate, DesktopIntent, Failure, RequestId, SessionBinding, SessionState, Step,
+    Stepper,
 };
 use openskydive_platform::{Heard, Input, Performed, Platform, Point, Rect, Target};
 use serde::Deserialize;
@@ -84,6 +87,16 @@ pub(crate) enum Msg {
     },
     Dismiss(u64),
     Performed(Result<Performed, Failure>),
+    /// Time to decide what the live session heard.
+    Settle(u64),
+    /// One step of a spoken scroll came back, with the target it borrowed.
+    Stepped {
+        step: Step,
+        target: String,
+        native: Option<Box<dyn Target>>,
+        result: Result<Performed, Failure>,
+    },
+    StepDue(u64),
 }
 
 struct Link {
@@ -91,30 +104,42 @@ struct Link {
     images: bool,
 }
 
+/// What the microphone is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Fills the draft until stopped.
+    Dictation,
+    /// Stays open, acts on spoken commands and keeps other words for the draft.
+    Live,
+}
+
 enum Voice {
     Off,
-    Starting,
+    Starting(Mode),
     /// Dropping the microphone stops capture.
     On {
+        mode: Mode,
         _microphone: Box<dyn Send>,
     },
 }
 
-/// The sampled pointer position. Valid for 90 seconds and for at most one input action.
+/// The sampled pointer position. Valid for 90 seconds after it was last used, for one
+/// confirmed input action, or for spoken scroll steps while the user allows them.
 struct Held {
     id: String,
-    native: Box<dyn Target>,
+    /// Away while an action is using it on a blocking thread.
+    native: Option<Box<dyn Target>>,
     point: Point,
     region: Rect,
     description: String,
-    created: Instant,
+    expires: Instant,
     image: Option<Arc<[u8]>>,
     words: String,
 }
 
 impl Held {
     fn expired(&self) -> bool {
-        self.created.elapsed() > TARGET_LIFETIME
+        Instant::now() >= self.expires
     }
 
     fn context(&self) -> String {
@@ -168,6 +193,8 @@ pub(crate) struct Workspace {
     sampling: bool,
     voice: Voice,
     dictation: String,
+    ear: live::Ear,
+    stepper: Stepper,
     running: Option<AbortHandle>,
     capture: Option<AbortHandle>,
     /// Source of the tags below. Zero means nothing is scheduled.
@@ -175,6 +202,7 @@ pub(crate) struct Workspace {
     pick_tag: u64,
     voice_tag: u64,
     annotation_tag: u64,
+    step_tag: u64,
     rendered: Option<View>,
 }
 
@@ -231,12 +259,15 @@ impl Workspace {
             sampling: false,
             voice: Voice::Off,
             dictation: String::new(),
+            ear: live::Ear::default(),
+            stepper: Stepper::default(),
             running: None,
             capture: None,
             serial: 0,
             pick_tag: 0,
             voice_tag: 0,
             annotation_tag: 0,
+            step_tag: 0,
             rendered: None,
         }
     }
@@ -280,6 +311,7 @@ impl Workspace {
             busy: self.busy,
             connecting: self.connecting,
             listening: !matches!(self.voice, Voice::Off),
+            live: self.live(),
             dictation: self.dictation.clone(),
             locale: self.locale.clone(),
             capture_enabled: self.capture_enabled,
@@ -294,8 +326,16 @@ impl Workspace {
             with_image: self.with_image,
             sharing: self.gate.sharing(),
             allows_input: self.gate.allows_input(),
+            allows_scroll: self.gate.allows_scroll(),
             pending: self.gate.pending().cloned(),
         }
+    }
+
+    fn live(&self) -> bool {
+        matches!(
+            self.voice,
+            Voice::Starting(Mode::Live) | Voice::On { mode: Mode::Live, .. }
+        )
     }
 
     fn tag(&mut self) -> u64 {
@@ -370,7 +410,12 @@ impl Workspace {
                 }
             }
             Msg::Expired(id) => {
-                if self.target.as_ref().is_some_and(|target| target.id == id) {
+                // Using the target renews it, so an earlier timer may find it still valid.
+                if self
+                    .target
+                    .as_ref()
+                    .is_some_and(|target| target.id == id && target.expired())
+                {
                     self.clear_target();
                     self.status = "目标已过期，请重新取点".into();
                 }
@@ -404,10 +449,17 @@ impl Workspace {
                 if tag == self.voice_tag {
                     match result {
                         Ok(microphone) => {
+                            let mode = if self.live() { Mode::Live } else { Mode::Dictation };
                             self.voice = Voice::On {
+                                mode,
                                 _microphone: microphone,
                             };
-                            self.status = format!("正在听写，再按 {} 停止", self.keys.voice);
+                            self.status = match mode {
+                                Mode::Dictation => format!("正在听写，再按 {} 停止", self.keys.voice),
+                                Mode::Live => {
+                                    "实时语音已开启。说「停」随时打断，其他内容进入草稿，说「发送」提交".into()
+                                }
+                            };
                         }
                         Err(failure) => {
                             self.voice = Voice::Off;
@@ -419,6 +471,12 @@ impl Workspace {
             Msg::Heard { tag, heard } => {
                 if tag == self.voice_tag {
                     match heard {
+                        Heard::Voice(speaking) => {
+                            if self.live() {
+                                self.voice_changed(speaking);
+                            }
+                        }
+                        Heard::Text(text) if self.live() => self.transcribed(text),
                         Heard::Text(text) => self.dictation = text,
                         Heard::Ended(failure) => {
                             self.stop_voice();
@@ -440,6 +498,18 @@ impl Workspace {
                     Ok(Performed::Accepted) => "控件已接受操作，效果请在原窗口核对".into(),
                     Err(failure) => failure.0,
                 };
+            }
+            Msg::Settle(tag) => self.settle(tag),
+            Msg::Stepped {
+                step,
+                target,
+                native,
+                result,
+            } => self.stepped(step, &target, native, result),
+            Msg::StepDue(tag) => {
+                if tag == self.step_tag {
+                    self.pump();
+                }
             }
         }
         true
@@ -465,7 +535,14 @@ impl Workspace {
                     self.annotate(point, &label);
                 }
             }
-            Command::ToggleVoice => self.toggle_voice(),
+            Command::ToggleVoice => self.toggle_voice(Mode::Dictation),
+            Command::ToggleLive => self.toggle_voice(Mode::Live),
+            Command::AllowScroll(yes) => {
+                self.gate.enable_scroll(yes);
+                if !yes {
+                    self.stepper.cancel();
+                }
+            }
             Command::Locale(locale) => self.locale = locale,
             Command::Capture(enabled) => {
                 self.clear_target();
@@ -525,20 +602,32 @@ impl Workspace {
         true
     }
 
+    /// Releases the microphone. Spoken scrolling ends with the session that asked for it.
     fn stop_voice(&mut self) {
         self.voice_tag = 0;
         self.voice = Voice::Off;
+        self.ear = live::Ear::default();
+        self.stepper.cancel();
     }
 
-    fn toggle_voice(&mut self) {
+    /// Starts the microphone in `mode`, or stops it when it already runs in that mode.
+    fn toggle_voice(&mut self, mode: Mode) {
+        let was_live = self.live();
         if !matches!(self.voice, Voice::Off) {
             self.stop_voice();
-            self.status = "听写已停止，确认草稿后发送".into();
-            return;
+            self.status = if was_live {
+                "实时语音已结束"
+            } else {
+                "听写已停止，确认草稿后发送"
+            }
+            .into();
+            if was_live == (mode == Mode::Live) {
+                return;
+            }
         }
         let tag = self.tag();
         self.voice_tag = tag;
-        self.voice = Voice::Starting;
+        self.voice = Voice::Starting(mode);
         self.dictation.clear();
         let tx = self.tx.clone();
         let start = self.platform.speech.listen(
@@ -605,7 +694,9 @@ impl Workspace {
         if self.active().is_some() && self.client != Client::Demo {
             return self.client == Client::Live && self.revise(Revision::Steer, text);
         }
-        self.stop_voice();
+        if !self.live() {
+            self.stop_voice();
+        }
         let mut image = None;
         let sent = self
             .target
@@ -664,6 +755,7 @@ impl Workspace {
             Client::Demo => "3 秒内可替换或按 Esc 停止".into(),
             client => format!("等待 {} 回复", client.title()),
         };
+        self.sent_draft();
         true
     }
 
@@ -706,7 +798,11 @@ impl Workspace {
             return false;
         }
         let receipt = self.connector.revise(&link.key, mode, &text);
-        self.stop_voice();
+        if self.live() {
+            self.sent_draft();
+        } else {
+            self.stop_voice();
+        }
         self.spawn(async move {
             Msg::Revised {
                 request,
@@ -723,10 +819,15 @@ impl Workspace {
         abort(&mut self.running);
         self.stop_voice();
         self.clear_target();
+        self.stopped(active, "本地已停止，旧请求和标注已失效");
+    }
+
+    /// Reports a local stop and, when a request was running, asks its host to cancel.
+    fn stopped(&mut self, active: bool, local: &str) {
         if self.busy {
             return;
         }
-        self.status = "本地已停止，旧请求和标注已失效".into();
+        self.status = local.into();
         if let (true, Some(link)) = (active, &self.link) {
             self.busy = true;
             self.status = "本地已停止，等待宿主回执".into();
@@ -757,6 +858,7 @@ impl Workspace {
         abort(&mut self.capture);
         self.sampling = false;
         self.gate.stop();
+        self.stepper.cancel();
         self.target = None;
         self.dismiss();
         self.with_image = false;
@@ -800,10 +902,10 @@ impl Workspace {
         self.target = Some(Held {
             id,
             region: native.region(),
-            native,
+            native: Some(native),
             point,
             description,
-            created: Instant::now(),
+            expires: Instant::now() + TARGET_LIFETIME,
             image: None,
             words: String::new(),
         });
@@ -894,15 +996,24 @@ impl Workspace {
     }
 
     fn confirm(&mut self, intent: DesktopIntent) {
-        if self.target.is_none() || !self.gate.consume(&intent) {
+        match &self.target {
+            None => return,
+            Some(held) if held.native.is_none() => {
+                self.status = "上一步还在执行，请稍后再确认".into();
+                return;
+            }
+            Some(_) => {}
+        }
+        if !self.gate.consume(&intent) {
             return;
         }
         let Some(held) = self.target.take() else { return };
         self.clear_target();
-        if held.expired() {
+        let expired = held.expired();
+        let Some(native) = held.native.filter(|_| !expired) else {
             self.status = "目标已过期，请重新取点".into();
             return;
-        }
+        };
         let performed = spawn_blocking(move || {
             let input = match intent.action {
                 DesktopAction::Click => Input::Click,
@@ -911,7 +1022,7 @@ impl Workspace {
                 DesktopAction::ScrollDown => Input::ScrollDown,
                 DesktopAction::Highlight => return Err("标注无需执行".into()),
             };
-            held.native.perform(input)
+            native.perform(input)
         });
         self.spawn(async move { Msg::Performed(performed.await.unwrap_or_else(|_| Err("操作未完成".into()))) });
     }

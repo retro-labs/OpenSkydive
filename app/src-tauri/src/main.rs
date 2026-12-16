@@ -122,6 +122,10 @@ impl Shell for Window {
         let _ = self.0.emit_to(MAIN, "draft", text);
     }
 
+    fn send_draft(&self) {
+        let _ = self.0.emit_to(MAIN, "send", ());
+    }
+
     fn copy(&self, text: &str) {
         let _ = self.0.clipboard().write_text(text);
     }

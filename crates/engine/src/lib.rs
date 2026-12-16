@@ -164,6 +164,8 @@ pub trait Shell: Send + Sync {
     fn clear_annotation(&self);
     /// Hands back text the engine took but could not deliver.
     fn restore_draft(&self, text: &str);
+    /// Submits the window's draft, because the user said so.
+    fn send_draft(&self);
     fn copy(&self, text: &str);
 }
 
@@ -184,6 +186,10 @@ pub enum Command {
     /// Shows the annotation of the current target again.
     Annotate,
     ToggleVoice,
+    /// Starts or ends the live voice session.
+    ToggleLive,
+    /// Lets spoken scroll requests run on the current target without a confirmation each.
+    AllowScroll(bool),
     Locale(String),
     Capture(bool),
     IncludeTarget(bool),
@@ -237,7 +243,9 @@ pub struct View {
     pub busy: bool,
     pub connecting: bool,
     pub listening: bool,
-    /// The transcript of the current dictation. The window appends it to its draft.
+    /// The microphone is open for the live voice session, not for plain dictation.
+    pub live: bool,
+    /// What was heard for the draft. The window appends it to what was typed before.
     pub dictation: String,
     pub locale: String,
     pub capture_enabled: bool,
@@ -247,6 +255,7 @@ pub struct View {
     pub with_image: bool,
     pub sharing: bool,
     pub allows_input: bool,
+    pub allows_scroll: bool,
     pub pending: Option<DesktopIntent>,
 }
 

@@ -21,6 +21,7 @@ impl Shell for Headless {
     fn annotate(&self, _point: Point, _label: &str) {}
     fn clear_annotation(&self) {}
     fn restore_draft(&self, _text: &str) {}
+    fn send_draft(&self) {}
     fn copy(&self, _text: &str) {}
 }
 

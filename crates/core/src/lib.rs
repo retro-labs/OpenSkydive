@@ -9,10 +9,13 @@
 mod gate;
 mod intent;
 mod session;
+pub mod speech;
+mod stepper;
 
 pub use gate::DesktopGate;
 pub use intent::{DesktopAction, DesktopIntent};
 pub use session::{AgentRequest, AgentSession, RequestId, SessionBinding, SessionState};
+pub use stepper::{Progress, Step, Stepper};
 
 /// A message that can be shown to the user as is.
 #[derive(Clone, Debug, PartialEq, Eq)]

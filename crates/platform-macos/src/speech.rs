@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! On-device dictation: AVAudioEngine microphone tap feeding an SFSpeechRecognizer request.
+//! On-device dictation: AVAudioEngine microphone tap feeding an SFSpeechRecognizer request
+//! and, for voice activity, a loudness gate.
 
 use std::panic::AssertUnwindSafe;
 use std::ptr::{self, NonNull};
-use std::sync::{Arc, Mutex};
+use std::slice;
+use std::sync::{Arc, Mutex, Weak};
 
 use block2::RcBlock;
 use objc2::exception;
@@ -19,7 +21,7 @@ use objc2_speech::{
     SFSpeechRecognizerAuthorizationStatus,
 };
 use openskydive_core::Failure;
-use openskydive_platform::{BoxFuture, Heard, Sink, Speech};
+use openskydive_platform::{BoxFuture, Heard, Sink, Speech, VoiceGate};
 
 use crate::oneshot::{self, Receiver};
 use crate::{describe, lock};
@@ -110,6 +112,25 @@ struct Session {
     /// that no call can follow the clearing.
     sink: Mutex<Option<Sink>>,
     audio: Mutex<Option<Audio>>,
+    gate: Mutex<VoiceGate>,
+}
+
+/// The samples of the first channel and their rate. `None` for a buffer that is not floating
+/// point, which the microphone tap does not deliver.
+///
+/// # Safety
+/// The slice borrows the buffer's storage, which must not change while it is in use.
+unsafe fn first_channel(buffer: &AVAudioPCMBuffer) -> Option<(&[f32], f64)> {
+    // SAFETY: plain property reads. A non-null result points at one pointer per channel, each
+    // to at least `frameLength` samples.
+    unsafe {
+        let channels = buffer.floatChannelData();
+        if channels.is_null() {
+            return None;
+        }
+        let samples = slice::from_raw_parts((*channels).as_ptr(), buffer.frameLength() as usize);
+        Some((samples, buffer.format().sampleRate()))
+    }
 }
 
 struct Audio {
@@ -142,6 +163,18 @@ impl Audio {
 }
 
 impl Session {
+    /// Called from the microphone tap with each buffer.
+    fn sounded(&self, buffer: &AVAudioPCMBuffer) {
+        // SAFETY: the engine does not touch the buffer during the tap callback.
+        let Some((samples, rate)) = (unsafe { first_channel(buffer) }) else {
+            return;
+        };
+        let change = lock(&self.gate).feed(samples, rate);
+        if let (Some(active), Some(callback)) = (change, lock(&self.sink).as_ref()) {
+            callback(Heard::Voice(active));
+        }
+    }
+
     fn heard(&self, text: Option<String>, last: bool, failure: Option<String>) {
         let mut sink = lock(&self.sink);
         let Some(callback) = sink.as_ref() else {
@@ -192,12 +225,13 @@ fn start(locale: &str, sink: Sink) -> Result<Arc<Session>, Failure> {
         request.setRequiresOnDeviceRecognition(true);
         (AVAudioEngine::new(), request)
     };
-    start_engine(&engine, &request).map_err(|reason| Failure(format!("听写启动失败，{reason}")))?;
-
     let session = Arc::new(Session {
         sink: Mutex::new(Some(sink)),
         audio: Mutex::new(None),
+        gate: Mutex::default(),
     });
+    start_engine(&engine, &request, Arc::downgrade(&session))
+        .map_err(|reason| Failure(format!("听写启动失败，{reason}")))?;
     let handler = {
         let session = session.clone();
         RcBlock::new(move |result: *mut SFSpeechRecognitionResult, error: *mut NSError| {
@@ -232,11 +266,18 @@ fn start(locale: &str, sink: Sink) -> Result<Arc<Session>, Failure> {
 fn start_engine(
     engine: &AVAudioEngine,
     request: &Retained<SFSpeechAudioBufferRecognitionRequest>,
+    session: Weak<Session>,
 ) -> Result<(), String> {
     let request = request.clone();
+    // The engine keeps the tap, and the session keeps the engine, so the tap only borrows it.
     let tap = RcBlock::new(move |buffer: NonNull<AVAudioPCMBuffer>, _time: NonNull<AVAudioTime>| {
         // SAFETY: the engine passes a live buffer for the duration of the call.
-        unsafe { request.appendAudioPCMBuffer(buffer.as_ref()) };
+        let buffer = unsafe { buffer.as_ref() };
+        // SAFETY: plain call on live objects.
+        unsafe { request.appendAudioPCMBuffer(buffer) };
+        if let Some(session) = session.upgrade() {
+            session.sounded(buffer);
+        }
     });
     let mut installed = None;
     let mut running = false;
@@ -292,4 +333,66 @@ fn start_engine(
         }));
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use objc2::AnyThread;
+    use objc2_avf_audio::{AVAudioFormat, AVAudioPCMBuffer};
+    use openskydive_platform::Heard;
+
+    use super::{Session, first_channel};
+
+    /// One microphone-sized buffer of a 220 Hz tone, built by AVFAudio itself.
+    fn buffer(level: f32) -> objc2::rc::Retained<AVAudioPCMBuffer> {
+        const FRAMES: u32 = 1024;
+        // SAFETY: plain construction, then writes within the capacity just requested.
+        unsafe {
+            let format = AVAudioFormat::initStandardFormatWithSampleRate_channels(AVAudioFormat::alloc(), 48_000.0, 1)
+                .expect("a standard format");
+            let buffer = AVAudioPCMBuffer::initWithPCMFormat_frameCapacity(AVAudioPCMBuffer::alloc(), &format, FRAMES)
+                .expect("a buffer");
+            buffer.setFrameLength(FRAMES);
+            let samples = std::slice::from_raw_parts_mut((*buffer.floatChannelData()).as_ptr(), FRAMES as usize);
+            for (n, sample) in samples.iter_mut().enumerate() {
+                *sample = level * (n as f32 * 220.0 * std::f32::consts::TAU / 48_000.0).sin();
+            }
+            buffer
+        }
+    }
+
+    #[test]
+    fn microphone_buffers_report_when_a_voice_starts_and_stops() {
+        let loud = buffer(0.1);
+        // SAFETY: nothing else uses the buffer.
+        let (samples, rate) = unsafe { first_channel(&loud) }.expect("float samples");
+        assert_eq!((samples.len(), rate), (1024, 48_000.0));
+        assert!((samples[100] - 0.1 * (100.0 * 220.0 * std::f32::consts::TAU / 48_000.0).sin()).abs() < 1e-6);
+
+        let changes = Arc::new(Mutex::new(Vec::new()));
+        let seen = changes.clone();
+        let session = Session {
+            sink: Mutex::new(Some(Box::new(move |heard| {
+                if let Heard::Voice(active) = heard {
+                    seen.lock().unwrap().push(active);
+                }
+            }))),
+            audio: Mutex::new(None),
+            gate: Mutex::default(),
+        };
+        let quiet = buffer(0.001);
+        for _ in 0..10 {
+            session.sounded(&quiet);
+        }
+        for _ in 0..5 {
+            session.sounded(&loud);
+        }
+        assert_eq!(*changes.lock().unwrap(), [true]);
+        for _ in 0..15 {
+            session.sounded(&quiet);
+        }
+        assert_eq!(*changes.lock().unwrap(), [true, false]);
+    }
 }

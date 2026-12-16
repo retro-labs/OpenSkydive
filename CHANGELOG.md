@@ -9,6 +9,8 @@
 
 ### Added
 
+- Live voice session on macOS: the microphone stays open, saying 停 stops the current request and scrolling, 发送 submits the draft, and other words collect in the draft. It has not been tried with a real microphone yet.
+- Voice scrolling: with the per-target permission on, a spoken scroll runs in small checked steps, pauses as soon as a voice is heard and is cancelled by a correction or a negation.
 - Windows build with pointer targeting, reviewed actions, capture and OCR. It has not run on a real machine yet, and dictation is not available there.
 - Connectors, the host plugin and the MCP server run on Windows over named pipes, with their files in `%LOCALAPPDATA%\OpenSkydive`.
 - `protocol/` documents the bridge messages, desktop intents and the local channel with shared samples.

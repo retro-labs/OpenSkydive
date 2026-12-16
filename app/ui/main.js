@@ -72,6 +72,7 @@ async function renderTarget(target) {
   $('share').textContent = view.sharing ? '撤销 MCP 共享' : '共享给 MCP'
   $('share').disabled = view.sampling
   $('allow-input').checked = view.allowsInput
+  $('allow-scroll').checked = view.allowsScroll
   $('manual').hidden = !view.allowsInput || !!view.pending
   if (target.hasImage && shownImage !== target.id) {
     shownImage = target.id
@@ -87,9 +88,12 @@ function renderComposer() {
   const live = view.client === 'live'
   const running = view.phase.state === 'running'
   const empty = !draft.value.trim()
-  $('voice').textContent = view.listening ? '结束听写' : '听写'
-  $('voice').classList.toggle('recording', view.listening)
-  draft.placeholder = view.listening ? '正在听写…' : '输入指令，按回车发送'
+  const dictating = view.listening && !view.live
+  $('voice').textContent = dictating ? '结束听写' : '听写'
+  $('voice').classList.toggle('recording', dictating)
+  $('live').textContent = view.live ? '结束实时' : '实时语音'
+  $('live').classList.toggle('recording', view.live)
+  draft.placeholder = view.live ? '说「停」打断，说「发送」提交' : dictating ? '正在听写…' : '输入指令，按回车发送'
   draft.disabled = view.listening
   $('queue').hidden = !(running && live)
   $('queue').disabled = empty
@@ -99,7 +103,7 @@ function renderComposer() {
 }
 
 function render(next) {
-  const listening = view?.listening
+  const heard = view?.listening && view.live === next.live
   view = next
   $('client').textContent = view.title
   $('session').textContent = view.client === 'demo' ? '离线回显 · 不会发送给外部服务' : view.sessionId
@@ -113,8 +117,8 @@ function render(next) {
     $('review-action').textContent = titles[view.pending.action]
     $('review-text').textContent = view.pending.text ?? ''
   }
-  // Dictation appends to whatever was typed before it started.
-  if (view.listening && !listening) prefix = draft.value
+  // What is heard appends to whatever the draft held when this way of listening started.
+  if (view.listening && !heard) prefix = draft.value
   if (view.listening) draft.value = prefix + view.dictation
   renderComposer()
   $('status').textContent = view.status
@@ -123,14 +127,19 @@ function render(next) {
   fit()
 }
 
+// The live session keeps listening after a send, so what it appends to starts over too.
+function clearDraft() {
+  draft.value = prefix = ''
+}
+
 async function send() {
-  if (await invoke('submit', { text: draft.value })) draft.value = ''
+  if (await invoke('submit', { text: draft.value })) clearDraft()
   renderComposer()
   draft.focus()
 }
 
 async function queue() {
-  if (await invoke('revise', { mode: 'queue', text: draft.value })) draft.value = ''
+  if (await invoke('revise', { mode: 'queue', text: draft.value })) clearDraft()
   renderComposer()
 }
 
@@ -227,6 +236,7 @@ draft.oninput = renderComposer
 $('queue').onclick = queue
 $('stop').onclick = () => command('stop')
 $('voice').onclick = () => command('toggleVoice')
+$('live').onclick = () => command('toggleLive')
 $('schedule-pick').onclick = () => command('schedulePick')
 $('annotate').onclick = () => command('annotate')
 $('clear-target').onclick = () => command('clearTarget')
@@ -234,6 +244,7 @@ $('include-target').onchange = event => command('includeTarget', event.target.ch
 $('with-image').onchange = event => command('withImage', event.target.checked)
 $('share').onclick = () => command('toggleShare')
 $('allow-input').onchange = event => command('allowInput', event.target.checked)
+$('allow-scroll').onchange = event => command('allowScroll', event.target.checked)
 $('manual-action').onchange = () => {
   const typing = $('manual-action').value === 'type'
   $('manual-text').hidden = !typing
@@ -274,5 +285,6 @@ await listen('draft', event => {
   if (!draft.value) draft.value = event.payload
   renderComposer()
 })
+await listen('send', send)
 render(await invoke('view'))
 draft.focus()

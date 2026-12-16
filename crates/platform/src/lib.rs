@@ -9,11 +9,14 @@
 
 #[cfg(feature = "fake")]
 pub mod fake;
+mod voice;
 
 use std::pin::Pin;
 use std::sync::Arc;
 
 use openskydive_core::Failure;
+
+pub use voice::VoiceGate;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -78,6 +81,9 @@ pub trait Recognizer: Send + Sync {
 }
 
 pub enum Heard {
+    /// Someone nearby started or stopped speaking, judged from loudness alone. It arrives
+    /// well before the words do. See [`VoiceGate`].
+    Voice(bool),
     /// The whole transcript so far. It replaces the previous one.
     Text(String),
     /// Recognition finished, with the reason when it failed. Nothing follows.
