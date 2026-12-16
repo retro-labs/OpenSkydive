@@ -33,6 +33,8 @@ Open 视频双工. This requires Node.js 22+ and a separate Comni installation (
 
 Choose 开始共享 and grant Screen Recording and Microphone access. The microphone and **the entire display under the pointer**, excluding OpenSkydive, go to the local model. Moving between displays changes the shared display. Use headphones. You can talk over the spoken reply; the preview shows sampled frames. This model has no desktop or Agent tools. 结束共享 or `Control+Option+.` ends the call without stopping the separate Comni service or replacing your live voice settings.
 
+Speech plays through the default native output with an initial 400 ms buffer, adapting between 200 and 1200 ms. Speaking interrupts queued speech without ending capture. Voice detection uses loudness: use headphones to avoid triggering it with the model's own voice. Sustained slower-than-real-time generation can still cause gaps.
+
 ## Connections
 
 | Connection | Behavior |

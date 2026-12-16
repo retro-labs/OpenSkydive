@@ -94,6 +94,7 @@ struct Exchange {
     /// Gone once the engine hung up.
     listener: Mutex<Option<Arc<Listener>>>,
     samples: AtomicUsize,
+    credits: Mutex<Vec<(usize, bool)>>,
     frames: Mutex<Vec<Vec<u8>>>,
     answers: Mutex<Vec<(String, Result<String, String>)>>,
 }
@@ -103,6 +104,10 @@ struct Wire(Arc<Exchange>);
 impl Line for Wire {
     fn audio(&self, samples: &[i16]) {
         self.0.samples.fetch_add(samples.len(), Ordering::Relaxed);
+    }
+
+    fn played(&self, samples: usize, interrupt: bool) {
+        self.0.credits.lock().unwrap().push((samples, interrupt));
     }
 
     fn frame(&self, jpeg: &[u8]) {
@@ -181,6 +186,10 @@ impl Service {
         self.exchange.samples.load(Ordering::Relaxed)
     }
 
+    pub fn credits(&self) -> Vec<(usize, bool)> {
+        self.exchange.credits.lock().unwrap().clone()
+    }
+
     pub fn frames(&self) -> Vec<Vec<u8>> {
         self.exchange.frames.lock().unwrap().clone()
     }
@@ -227,7 +236,6 @@ pub struct Window {
     pub views: Mutex<Vec<View>>,
     pub annotations: Mutex<Vec<(Point, String)>>,
     pub reveals: Mutex<usize>,
-    pub playbacks: Mutex<Vec<(u64, String)>>,
     pub previews: Mutex<Vec<(u64, Vec<u8>)>>,
     pub restored: Mutex<Vec<String>>,
     pub sends: Mutex<usize>,
@@ -257,10 +265,6 @@ impl Shell for Window {
     }
 
     fn copy(&self, _text: &str) {}
-
-    fn playback(&self, tag: u64, data: &str) {
-        self.playbacks.lock().unwrap().push((tag, data.to_owned()));
-    }
 
     fn preview(&self, tag: u64, jpeg: &[u8]) {
         self.previews.lock().unwrap().push((tag, jpeg.to_vec()));

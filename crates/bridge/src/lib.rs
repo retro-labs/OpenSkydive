@@ -118,6 +118,11 @@ enum Note<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<&'a str>,
     },
+    Played {
+        session: &'a str,
+        samples: usize,
+        interrupt: bool,
+    },
     Hangup {
         session: &'a str,
     },
@@ -150,6 +155,10 @@ struct Incoming {
     arguments: Option<serde_json::Value>,
     /// Base64 of Comni's voice, in a `playback` event.
     data: Option<String>,
+    wall_ms: Option<u32>,
+    decode_ms: Option<u32>,
+    vision_tokens: Option<u32>,
+    dropped_input: Option<u32>,
 }
 
 type Handler = Arc<dyn Fn(ToolCall) -> BoxFuture<'static, Result<ToolReply, Failure>> + Send + Sync>;
@@ -178,7 +187,19 @@ fn said(event: Incoming) -> Option<Said> {
     Some(match event.kind?.as_str() {
         "heard" => Said::Heard(event.text?),
         "reply" => Said::Reply(event.text?),
-        "playback" => Said::Playback(event.data?),
+        "playback" => {
+            let bytes = STANDARD.decode(event.data?).ok()?;
+            if bytes.is_empty() || !bytes.len().is_multiple_of(4) || bytes.len() > 24_000 * 4 {
+                return None;
+            }
+            Said::Playback(bytes)
+        }
+        "timing" => Said::Timing {
+            wall_ms: event.wall_ms?,
+            decode_ms: event.decode_ms?,
+            vision_tokens: event.vision_tokens?,
+            dropped_input: event.dropped_input?,
+        },
         "call" => Said::Call {
             id: event.call?,
             name: event.name?,
@@ -473,6 +494,14 @@ impl Line for Wire {
         });
     }
 
+    fn played(&self, samples: usize, interrupt: bool) {
+        self.inner.note(&Note::Played {
+            session: &self.session,
+            samples,
+            interrupt,
+        });
+    }
+
     fn answer(&self, call: &str, name: &str, outcome: Result<&str, &str>) {
         self.inner.note(&Note::Result {
             session: &self.session,
@@ -670,7 +699,13 @@ mod tests {
             heard,
             [
                 Some(Said::Reply("这是一个表格".into())),
-                Some(Said::Playback("AAAAAAAAAD8=".into())),
+                Some(Said::Playback(vec![0, 0, 0, 0, 0, 0, 0, 63])),
+                Some(Said::Timing {
+                    wall_ms: 450,
+                    decode_ms: 310,
+                    vision_tokens: 64,
+                    dropped_input: 0
+                }),
                 Some(Said::TurnEnded),
                 Some(Said::Closed(Some(Failure(
                     "Comni 已断开 · 上下文已满，请重新开始".into()
@@ -684,7 +719,7 @@ mod tests {
         let event = |value: Value| said(serde_json::from_value::<Incoming>(value).unwrap());
         assert_eq!(
             event(json!({ "event": "realtime", "session": "s1", "kind": "playback", "data": "AACAPw==" })),
-            Some(Said::Playback("AACAPw==".into()))
+            Some(Said::Playback(1f32.to_le_bytes().to_vec()))
         );
         // A voice without sound is nothing to play.
         assert_eq!(
@@ -748,6 +783,11 @@ mod tests {
             }),
             note(result(Some("正在向下滚动"), None)),
             note(result(None, Some("滚动需要辅助功能权限"))),
+            note(Note::Played {
+                session: "s1",
+                samples: 2400,
+                interrupt: false,
+            }),
             note(Note::Hangup { session: "s1" }),
         ];
         assert_eq!(valid(samples.realtime_request).collect::<Vec<_>>(), written);

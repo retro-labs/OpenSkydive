@@ -172,7 +172,7 @@
       }
     },
     "realtimeRequest": {
-      "description": "Application to connector process, realtime model session. Only realtime is answered (id), with an error when the session was hung up or replaced before it opened. The four notes have no id and are never answered. A result carries exactly one of output and error. data is base64: PCM16LE mono at the rate of the realtime request for audio, JPEG for frame. Provider comni is the local Comni: see comniRequest.",
+      "description": "Application to connector process, realtime model session. Only realtime is answered (id), with an error when the session was hung up or replaced before it opened. The notes have no id and are never answered. A result carries exactly one of output and error. data is base64: PCM16LE mono at the rate of the realtime request for audio, JPEG for frame. Provider comni is the local Comni: see comniRequest.",
       "oneOf": [
         {
           "type": "object",
@@ -228,6 +228,16 @@
           "oneOf": [{ "required": ["output"] }, { "required": ["error"] }]
         },
         {
+          "description": "Return Comni Float32 mono sample credits once consumed or cancelled. interrupt discards unsent speech, not the microphone input.",
+          "type": "object",
+          "required": ["method", "session", "samples", "interrupt"],
+          "additionalProperties": false,
+          "properties": {
+            "method": { "const": "played" }, "session": { "type": "string", "minLength": 1 },
+            "samples": { "type": "number", "minimum": 0, "maximum": 72000 }, "interrupt": { "type": "boolean" }
+          }
+        },
+        {
           "type": "object",
           "required": ["method", "session"],
           "additionalProperties": false,
@@ -236,14 +246,18 @@
       ]
     },
     "realtimeEvent": {
-      "description": "Connector process to application. heard and reply carry the whole text of the current turn. playback carries speech of the model: data is base64 of little-endian Float32 mono samples at 24000 Hz, whole samples within [-1, 1], one piece after another in order; pieces may be dropped when the application lags. closed is the last event of a session that ended by itself; error is absent when the service closed normally.",
+      "description": "Connector process to application. heard and reply carry the whole text of the current turn. playback carries speech of the model: data is base64 of little-endian Float32 mono samples at 24000 Hz, whole samples within [-1, 1], one piece after another in order; at most 72000 samples remain unacknowledged, with at most 24000 per event. closed is the last event of a session that ended by itself; error is absent when the service closed normally.",
       "type": "object",
       "required": ["event", "session", "kind"],
       "additionalProperties": false,
       "properties": {
         "event": { "const": "realtime" },
         "session": { "type": "string", "minLength": 1 },
-        "kind": { "enum": ["heard", "reply", "call", "cancel", "turn", "playback", "closed"] },
+        "kind": { "enum": ["heard", "reply", "call", "cancel", "turn", "playback", "timing", "closed"] },
+        "wallMs": { "type": "number", "minimum": 0 },
+        "decodeMs": { "type": "number", "minimum": 0 },
+        "visionTokens": { "type": "number", "minimum": 0 },
+        "droppedInput": { "type": "number", "minimum": 0 },
         "text": { "type": "string" },
         "call": { "type": "string" },
         "name": { "type": "string" },
@@ -255,6 +269,7 @@
         { "if": { "properties": { "kind": { "enum": ["heard", "reply"] } } }, "then": { "required": ["text"] } },
         { "if": { "properties": { "kind": { "const": "call" } } }, "then": { "required": ["call", "name", "arguments"] } },
         { "if": { "properties": { "kind": { "const": "cancel" } } }, "then": { "required": ["call"] } },
+        { "if": { "properties": { "kind": { "const": "timing" } } }, "then": { "required": ["wallMs", "decodeMs", "visionTokens", "droppedInput"] } },
         { "if": { "properties": { "kind": { "const": "playback" } } }, "then": { "required": ["data"] } }
       ]
     },
@@ -281,7 +296,7 @@
       "description": "What the local Comni says: the text of the model's turn so far, playback, the end of its turn and the end of the session. It never hears, calls or cancels.",
       "allOf": [
         { "$ref": "#/$defs/realtimeEvent" },
-        { "type": "object", "properties": { "kind": { "enum": ["reply", "turn", "playback", "closed"] } } }
+        { "type": "object", "properties": { "kind": { "enum": ["reply", "turn", "playback", "timing", "closed"] } } }
       ]
     },
     "localDescriptor": {

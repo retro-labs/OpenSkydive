@@ -169,9 +169,6 @@ pub trait Shell: Send + Sync {
     /// Submits the window's draft, because the user said so.
     fn send_draft(&self);
     fn copy(&self, text: &str);
-    /// A piece of the Comni voice for the stream `tag`, base64 of 32-bit float little-endian
-    /// mono samples at 24 kHz. Only called while [`RealtimeView::stream_id`] is `Some(tag)`.
-    fn playback(&self, _tag: u64, _data: &str) {}
     /// A JPEG of what Comni is being shown, for the stream `tag`. Called when it changes.
     fn preview(&self, _tag: u64, _jpeg: &[u8]) {}
 }
@@ -257,7 +254,7 @@ pub struct RealtimeView {
     pub streaming: bool,
     /// So are pictures of the display.
     pub sees: bool,
-    /// Names the Comni voice stream, for [`Shell::playback`]. Only while Comni is streaming.
+    /// Names the Comni stream, for [`Shell::preview`]. Only while Comni is streaming.
     pub stream_id: Option<u64>,
 }
 

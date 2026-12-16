@@ -11,7 +11,7 @@ use std::time::Duration;
 use common::{Bench, Host};
 use openskydive_core::Failure;
 use openskydive_engine::{Command, Provider, RealtimeAccess, Said};
-use openskydive_platform::{Frame, Rect};
+use openskydive_platform::{Frame, Rect, Sound};
 use serde_json::json;
 use tokio::time::sleep;
 
@@ -74,8 +74,8 @@ impl Bench {
         self.view().await.realtime.and_then(|realtime| realtime.stream_id)
     }
 
-    fn voices(&self) -> Vec<(u64, String)> {
-        self.window.playbacks.lock().unwrap().clone()
+    fn voices(&self) -> Vec<Vec<u8>> {
+        self.desk.speaker.lock().unwrap().audio.clone()
     }
 }
 
@@ -181,7 +181,7 @@ async fn other_services_keep_their_dedupe_and_never_get_a_preview() {
     assert_eq!(bench.service.frames().len(), 1);
     assert!(bench.window.previews.lock().unwrap().is_empty());
     // Their words are all they have: a voice is not played.
-    bench.service.say(Said::Playback("AAAA".into()));
+    bench.service.say(Said::Playback(vec![1; 4]));
     bench.view().await;
     assert!(bench.voices().is_empty());
 }
@@ -254,25 +254,65 @@ async fn giving_up_while_connecting_hangs_up_before_the_service_answers() {
 async fn the_voice_is_handed_over_only_for_the_stream_that_plays_it() {
     let bench = Bench::duplex().await;
     let first = bench.stream().await.unwrap();
-    bench.service.say(Said::Playback("AAAA".into()));
-    bench.service.say(Said::Playback(String::new()));
+    bench.service.say(Said::Playback(vec![1; 4]));
+    bench.service.say(Said::Playback(Vec::new()));
     bench.view().await;
-    assert_eq!(bench.voices(), [(first, "AAAA".to_owned())]);
+    assert_eq!(bench.voices(), [vec![1; 4]]);
 
     // A new session is another stream. The old one's late voice reaches nobody.
     bench.engine.command(Command::ToggleDuplex);
     assert_eq!(bench.stream().await, None);
-    bench.service.say_late(0, Said::Playback("BBBB".into()));
+    bench.service.say_late(0, Said::Playback(vec![2; 4]));
     bench.engine.command(Command::ToggleDuplex);
     let second = bench.stream().await.unwrap();
     assert_ne!(first, second);
-    bench.service.say_late(0, Said::Playback("CCCC".into()));
-    bench.service.say(Said::Playback("DDDD".into()));
+    bench.service.say_late(0, Said::Playback(vec![3; 4]));
+    bench.service.say(Said::Playback(vec![4; 4]));
     bench.view().await;
-    assert_eq!(
-        bench.voices(),
-        [(first, "AAAA".to_owned()), (second, "DDDD".to_owned())]
-    );
+    assert_eq!(bench.voices(), [vec![1; 4], vec![4; 4]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn barge_in_cuts_queued_and_late_audio_but_not_input_or_the_next_reply() {
+    let bench = Bench::duplex().await;
+    bench.service.say(Said::Reply("前半句".into()));
+    bench.service.say(Said::Playback(vec![1; 8]));
+    bench.desk.sound(Sound::Voice(true));
+    bench.view().await;
+    assert_eq!(bench.desk.speaker.lock().unwrap().interrupts, 1);
+    assert_eq!(bench.service.credits(), [(0, true)]);
+    bench.service.say(Said::Reply("前半句，后半句".into()));
+    bench.service.say(Said::Playback(vec![2; 4]));
+    bench.desk.sound(Sound::Voice(false));
+    bench.service.say(Said::TurnEnded);
+    bench.service.say(Said::Playback(vec![3; 4]));
+    bench.view().await;
+    assert_eq!(bench.voices(), [vec![1; 8]]);
+    bench.desk.speaker.lock().unwrap().released = 2;
+    sleep(ms(250)).await;
+    assert_eq!(bench.service.credits(), [(0, true), (1, false), (1, false), (2, false)]);
+    assert!(bench.desk.sound(Sound::Samples(vec![1; 160])));
+    bench.service.say(Said::Reply("新话题".into()));
+    bench.service.say(Said::TurnEnded);
+    bench.service.say(Said::Playback(vec![4; 4]));
+    assert!(bench.view().await.live);
+    assert_eq!(bench.voices(), [vec![1; 8], vec![4; 4]]);
+    bench.engine.command(Command::EndDuplex);
+    assert!(!bench.view().await.live);
+    assert!(!bench.desk.speaker.lock().unwrap().active);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_output_device_releases_both_capture_and_the_local_model() {
+    let bench = Bench::duplex().await;
+    bench.desk.speaker.lock().unwrap().error = Some(Failure::from("声音输出已断开"));
+    sleep(ms(150)).await;
+    let view = bench.view().await;
+    assert_eq!(view.status, "声音输出已断开");
+    assert!(!view.listening && !view.live);
+    assert!(!bench.desk.speaker.lock().unwrap().active);
+    assert_eq!(bench.desk.recording(), None);
+    assert!(!bench.service.connected());
 }
 
 #[tokio::test(start_paused = true)]
@@ -282,9 +322,11 @@ async fn no_voice_is_played_before_the_microphone_is_open() {
     bench.engine.command(Command::ToggleDuplex);
     sleep(ms(2000)).await;
     assert!(bench.service.connected());
-    bench.service.say(Said::Playback("AAAA".into()));
+    assert!(!bench.desk.speaker.lock().unwrap().active);
+    bench.service.say(Said::Playback(vec![1; 4]));
     assert_eq!(bench.stream().await, None);
     assert!(bench.voices().is_empty());
+    assert_eq!(bench.service.credits(), [(1, false)]);
 }
 
 #[tokio::test(start_paused = true)]

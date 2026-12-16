@@ -106,9 +106,15 @@ pub enum Said {
     Heard(String),
     /// The model's words in this turn so far.
     Reply(String),
-    /// A piece of the model's voice, as base64 of 32-bit float little-endian mono samples at
-    /// 24 kHz. Only Comni speaks this way; the other services answer in words.
-    Playback(String),
+    /// Decoded Float32LE mono at 24 kHz. Only Comni speaks this way.
+    Playback(Vec<u8>),
+    /// Comni reports aggregate audiovisual time, not vision-only processing time.
+    Timing {
+        wall_ms: u32,
+        decode_ms: u32,
+        vision_tokens: u32,
+        dropped_input: u32,
+    },
     /// The model asks for a tool. Answer with [`Line::answer`] under the same id.
     Call { id: String, name: String, arguments: Value },
     /// The service withdrew a call because the user spoke on.
@@ -133,6 +139,8 @@ pub trait Line: Send + Sync {
     fn audio(&self, samples: &[i16]);
     /// A JPEG of the display. Comni gets one about every second, changed or not.
     fn frame(&self, jpeg: &[u8]);
+    /// Return output sample credits and optionally cancel the connector's waiting speech.
+    fn played(&self, samples: usize, interrupt: bool);
     /// The outcome of a [`Said::Call`]: what happened, or why it did not.
     fn answer(&self, call: &str, name: &str, outcome: Result<&str, &str>);
 }

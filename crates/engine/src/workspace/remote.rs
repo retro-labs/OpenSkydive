@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep};
 
+use super::playback::{PERIOD, Playout};
 use super::{Msg, Workspace, note};
 use crate::{Line, RealtimeAccess, Said, Setup, Tool};
 
@@ -45,6 +46,8 @@ const REPLY_LIMIT: usize = 120;
 
 pub(super) struct Call {
     line: Arc<dyn Line>,
+    /// Dropping a call closes its private output even when a reply is still buffered.
+    playout: Option<Playout>,
     /// The start of the microphone. While the system still asks the user for permission it
     /// holds the line too, so it is given up with the call.
     microphone: AbortHandle,
@@ -392,6 +395,7 @@ impl Workspace {
         self.status = "正在打开麦克风…".into();
         self.call = Some(Call {
             line,
+            playout: None,
             microphone,
             sees,
             seen: None,
@@ -409,15 +413,47 @@ impl Workspace {
 
     /// The microphone runs and the service listens. Returns what to tell the user.
     pub(super) fn answered(&mut self, tag: u64) -> String {
+        if self.remote.as_ref().is_some_and(RealtimeAccess::is_comni) {
+            let output = match self.platform.output.open() {
+                Ok(output) => output,
+                Err(failure) => {
+                    self.stop_voice();
+                    return failure.0;
+                }
+            };
+            if let Some(call) = &mut self.call {
+                call.playout = Some(Playout::new(output));
+            }
+            self.playback_tick(tag);
+            if tag != self.voice_tag {
+                return self.status.clone();
+            }
+            self.glance(tag);
+            return "Comni 正在听和看：声音和屏幕画面只发送给本机服务".to_owned();
+        }
         self.glance(tag);
         let title = self.remote.as_ref().map_or("", |access| access.provider.title());
-        if self.remote.as_ref().is_some_and(RealtimeAccess::is_comni) {
-            "Comni 正在听和看：声音和屏幕画面只发送给本机服务".to_owned()
-        } else if self.call.as_ref().is_some_and(|call| call.sees) {
+        if self.call.as_ref().is_some_and(|call| call.sees) {
             format!("实时语音已开启，声音和屏幕画面正在发送给 {title}")
         } else {
             format!("实时语音已开启，声音正在发送给 {title}。没有屏幕录制权限，它看不到屏幕")
         }
+    }
+
+    pub(super) fn playback_tick(&mut self, tag: u64) {
+        let (true, Some(call)) = (tag == self.voice_tag, &mut self.call) else {
+            return;
+        };
+        let Some(output) = &mut call.playout else { return };
+        if let Err(failure) = output.poll(call.line.as_ref(), &mut self.trace) {
+            self.stop_voice();
+            self.status = failure.0;
+            return;
+        }
+        self.spawn(async move {
+            sleep(PERIOD).await;
+            Msg::PlaybackTick(tag)
+        });
     }
 
     /// Looks at the display for the service when it is time to, and comes back after
@@ -502,6 +538,9 @@ impl Workspace {
         call.voiced = Some(Instant::now());
         call.resume_tag = 0;
         note(&mut self.trace, format_args!("voice {speaking}"));
+        if let Some(output) = &mut call.playout {
+            output.voice(speaking, call.line.as_ref(), &mut self.trace);
+        }
         if speaking {
             self.hold_wheel();
         } else if self.glide.is_some() {
@@ -527,7 +566,7 @@ impl Workspace {
     }
 
     pub(super) fn said(&mut self, tag: u64, said: Said) {
-        let (true, Some(call)) = (tag == self.voice_tag, &self.call) else {
+        let (true, Some(call)) = (tag == self.voice_tag, &mut self.call) else {
             return;
         };
         let comni = self.remote.as_ref().is_some_and(RealtimeAccess::is_comni);
@@ -535,8 +574,32 @@ impl Workspace {
             // Comni has no tools. Whatever asks for one is not heard, and nothing answers it.
             Said::Call { .. } | Said::Cancel(_) if comni => {}
             Said::Playback(data) => {
-                if comni && !data.is_empty() && self.stream_id() == Some(tag) {
-                    self.shell.playback(tag, &data);
+                if !comni || data.is_empty() {
+                    return;
+                }
+                let Some(output) = &mut call.playout else {
+                    // Never play stale samples received during the permission prompt.
+                    call.line.played(data.len() / 4, false);
+                    return;
+                };
+                if let Err(failure) = output.push(&data, call.line.as_ref(), &mut self.trace) {
+                    self.stop_voice();
+                    self.status = failure.0;
+                }
+            }
+            Said::Timing {
+                wall_ms,
+                decode_ms,
+                vision_tokens,
+                dropped_input,
+            } => {
+                if comni {
+                    note(
+                        &mut self.trace,
+                        format_args!(
+                            "audio worker_ms={wall_ms} decode_ms={decode_ms} vision_tokens={vision_tokens} dropped_input_s={dropped_input}"
+                        ),
+                    );
                 }
             }
             Said::Heard(text) => {
@@ -551,7 +614,11 @@ impl Workspace {
                 }
             }
             Said::Reply(text) => {
-                note(&mut self.trace, format_args!("reply {text}"));
+                if let Some(output) = &mut call.playout {
+                    output.reply(&mut self.trace);
+                } else if !comni {
+                    note(&mut self.trace, format_args!("reply {text}"));
+                }
                 if let Some(text) = if comni { latest(&text) } else { brief(&text) } {
                     self.status = text;
                 }
@@ -559,6 +626,9 @@ impl Workspace {
             Said::Call { id, name, arguments } => self.called(&id, &name, arguments),
             Said::Cancel(id) => self.withdrawn(&id),
             Said::TurnEnded => {
+                if let Some(output) = &mut call.playout {
+                    output.turn_ended();
+                }
                 note(&mut self.trace, format_args!("turn"));
                 // The model had its say and did not stop the wheel.
                 if !call.speaking {

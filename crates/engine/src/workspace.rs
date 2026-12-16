@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 mod live;
+mod playback;
 mod remote;
 
 use std::fmt::{self, Write};
@@ -111,6 +112,8 @@ pub(crate) enum Msg {
         tag: u64,
         speaking: bool,
     },
+    /// Collect native device credits without logging or sending IPC in its callback.
+    PlaybackTick(u64),
     /// Time to let a wheel that a voice held turn again.
     Resume(u64),
     /// Time to look at the display for the service.
@@ -585,6 +588,7 @@ impl Workspace {
             Msg::Dialed { tag, sees, result } => self.dialed(tag, sees, result),
             Msg::Said { tag, said } => self.said(tag, said),
             Msg::Sounded { tag, speaking } => self.sounded(tag, speaking),
+            Msg::PlaybackTick(tag) => self.playback_tick(tag),
             Msg::Resume(tag) => self.resume(tag),
             Msg::Glance(tag) => self.glance(tag),
             Msg::Looked { tag, result } => self.looked(tag, result),

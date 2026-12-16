@@ -18,6 +18,8 @@
 
 macOS 27.0.1、Comni 1.0.22、MiniCPM-o 4.5 Q4_K_M：打包后的窗口可切换到「视频双工」，识别到本机空闲服务并显示「本机模型已就绪」。连接器对真实网关发送合成中文提问和红色 JPEG，收到「你好，这张图片是红色的。」及非空语音数据。这次测试使用已加载的模型，不代表冷启动耗时或真人对话延迟。尚未验证打包应用内的真实屏幕与麦克风同时采集、扬声器播放、打断效果和首次启动服务。
 
+验证双工播放时，先戴耳机让模型描述一张图片，在第二次回答中插话。确认第一段能播完、插话后不再续播旧回答、下一次回答可正常听见，且停止共享后没有残音。`cargo test -p openskydive-audio native_device_consumes_silent_pcm -- --ignored --nocapture` 单独打开默认输出设备播放静音，不打开麦克风。
+
 ### 实时语音的转写回放
 
 把 12 月 15 日录下的 130 条合成普通话语音（13 句 × 5 个音色 × 2 档语速）在三个识别器上的逐步转写，按原始时间喂给引擎，共 390 次。回放时有一条请求在运行。人声检测按语音起止时间模拟，没有真实音频。
@@ -61,7 +63,7 @@ make check
 make test-live
 ```
 
-`make check` 在 macOS 上运行 73 个默认 Rust 测试和 48 个 Node.js 测试，并构建、签名、校验本地应用。平台层另有 2 个默认跳过的实机探测（`cargo test -p openskydive-platform-macos -- --ignored`）：整屏截图需要终端有屏幕录制权限，麦克风探测需要测试程序带有麦克风用途说明，直接运行会因缺少它而失败。回放的各项数字用 `cargo test -p openskydive-engine --test live recorded -- --nocapture` 打印。`make test-live` 使用 DSH Web 宿主和离线模型，不使用日常对话、模型凭据或真实屏幕内容，另外启用 1 个宿主用例，检查两个宿主会话的消息归属与队列清理。
+`make check` 在 macOS 上运行 默认 Rust 和 Node.js 测试，并构建、签名、校验本地应用。平台层另有 2 个默认跳过的实机探测（`cargo test -p openskydive-platform-macos -- --ignored`）：整屏截图需要终端有屏幕录制权限，麦克风探测需要测试程序带有麦克风用途说明，直接运行会因缺少它而失败。回放的各项数字用 `cargo test -p openskydive-engine --test live recorded -- --nocapture` 打印。`make test-live` 使用 DSH Web 宿主和离线模型，不使用日常对话、模型凭据或真实屏幕内容，另外启用 1 个宿主用例，检查两个宿主会话的消息归属与队列清理。
 
 ## 授权后验收步骤
 

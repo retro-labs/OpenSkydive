@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Local video duplex now plays through the default native audio device. Brief bursts are buffered rather than skipped. Speaking cuts queued speech without ending the call; headphones help avoid false interruptions.
 - The floating panel uses the system Liquid Glass window material on recent Macs, with separate desktop assistant and video duplex controls.
 
 - The app is rebuilt as a Rust engine with a Tauri 2 window so one code base serves macOS and Windows. The macOS app keeps the 0.2.1 features and shortcuts and is now built with `make app` into `target/release/bundle/macos`.

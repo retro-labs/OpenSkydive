@@ -130,6 +130,34 @@ pub trait Speech: Send + Sync {
     fn record(&self, rate: u32, tap: Tap) -> BoxFuture<'static, Result<Box<dyn Send>, Failure>>;
 }
 
+/// One native voice output per local conversation. These calls must not wait for a device.
+pub trait Output: Send + Sync {
+    fn open(&self) -> Result<Box<dyn Playback>, Failure>;
+}
+
+pub trait Playback: Send {
+    /// Whole Float32LE mono samples at 24 kHz. A new reply is not an underrun.
+    fn push(&mut self, pcm: &[u8], new_reply: bool) -> Result<(), Failure>;
+    /// Discard everything already queued, not the next reply.
+    fn interrupt(&mut self);
+    /// Returns credits freed since the previous report and cumulative device telemetry.
+    fn report(&mut self) -> Result<PlaybackStats, Failure>;
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaybackStats {
+    /// Input samples played or cancelled. The sender must get these back exactly once.
+    pub released: usize,
+    pub buffered_ms: usize,
+    pub target_ms: usize,
+    pub gaps: usize,
+    pub gap_ms: usize,
+    pub xruns: usize,
+    pub cancelled: usize,
+    pub first_output_us: usize,
+    pub interrupt_us: usize,
+}
+
 pub trait Permissions: Send + Sync {
     /// Whether screen capture is allowed. With `request` the system may prompt the user.
     fn screen_capture(&self, request: bool) -> bool;
@@ -142,5 +170,6 @@ pub struct Platform {
     pub pointer: Arc<dyn Pointer>,
     pub recognizer: Arc<dyn Recognizer>,
     pub speech: Arc<dyn Speech>,
+    pub output: Arc<dyn Output>,
     pub permissions: Arc<dyn Permissions>,
 }

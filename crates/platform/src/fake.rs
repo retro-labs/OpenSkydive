@@ -43,6 +43,7 @@ pub struct Fake {
     pub spot: Mutex<Result<Spot, Failure>>,
     pub words: Mutex<Result<String, Failure>>,
     pub microphone: Mutex<Result<(), Failure>>,
+    pub speaker: Arc<Mutex<Speaker>>,
     /// The system is asking the user for the microphone and gets no answer: a start never
     /// finishes.
     pub asking: AtomicBool,
@@ -68,6 +69,7 @@ impl Default for Fake {
             spot: Mutex::new(Ok(Spot::default())),
             words: Mutex::new(Ok("TOTAL 12345".into())),
             microphone: Mutex::new(Ok(())),
+            speaker: Arc::default(),
             asking: AtomicBool::new(false),
             frame: Mutex::new(Ok(Frame {
                 jpeg: vec![0xFF, 0xD8, 0x01, 0xFF, 0xD9],
@@ -97,6 +99,7 @@ impl Fake {
             pointer: self.clone(),
             recognizer: self.clone(),
             speech: self.clone(),
+            output: self.clone(),
             permissions: self.clone(),
         }
     }
@@ -250,6 +253,53 @@ impl Speech for Fake {
             *slot.lock().unwrap() = Some((rate, tap));
             Ok(Box::new(Microphone(slot)) as Box<dyn Send>)
         })
+    }
+}
+
+/// Offline output with explicit lifetime so tests can assert release on all exit paths.
+#[derive(Default)]
+pub struct Speaker {
+    pub active: bool,
+    pub error: Option<Failure>,
+    pub audio: Vec<Vec<u8>>,
+    pub interrupts: usize,
+    pub released: usize,
+}
+
+struct Playback(Arc<Mutex<Speaker>>);
+
+impl crate::Output for Fake {
+    fn open(&self) -> Result<Box<dyn crate::Playback>, Failure> {
+        self.speaker.lock().unwrap().active = true;
+        Ok(Box::new(Playback(self.speaker.clone())))
+    }
+}
+
+impl crate::Playback for Playback {
+    fn push(&mut self, pcm: &[u8], _: bool) -> Result<(), Failure> {
+        self.0.lock().unwrap().audio.push(pcm.to_vec());
+        Ok(())
+    }
+
+    fn interrupt(&mut self) {
+        self.0.lock().unwrap().interrupts += 1;
+    }
+
+    fn report(&mut self) -> Result<crate::PlaybackStats, Failure> {
+        let mut speaker = self.0.lock().unwrap();
+        if let Some(error) = &speaker.error {
+            return Err(error.clone());
+        }
+        Ok(crate::PlaybackStats {
+            released: std::mem::take(&mut speaker.released),
+            ..Default::default()
+        })
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().active = false;
     }
 }
 

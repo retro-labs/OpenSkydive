@@ -7,8 +7,8 @@ import { open as openRealtime } from './realtime.mjs'
 
 const emit = value => process.stdout.write(JSON.stringify(value) + '\n')
 const callbacks = new Map()
-// Playback queued in front of the application beyond this many bytes is dropped, never delayed.
-const LAGGING = 256 * 1024
+// A write returning false already queued that line. Resume the FIFO only after drain.
+process.stdout.on('drain', () => realtime?.live?.drain())
 let client, binding, active, desktop, connecting, stopping, realtime
 function forward(command) {
   if (callbacks.size >= 8) throw Error('Desktop busy')
@@ -37,13 +37,14 @@ function hangup(entry) {
   entry?.live?.close()
 }
 // Notes have no id and are never answered, not even on failure.
-const notes = new Set(['audio', 'frame', 'result', 'hangup'])
+const notes = new Set(['audio', 'frame', 'result', 'played', 'hangup'])
 function note(p) {
   if (p.session !== realtime?.session) return
   const live = realtime.live
   switch (p.method) {
     case 'audio': live?.audio(p.data); break
     case 'frame': live?.frame(p.data); break
+    case 'played': live?.played(p.samples, p.interrupt); break
     case 'result': live?.result(p); break
     case 'hangup': hangup(realtime); realtime = undefined; break
   }
@@ -57,8 +58,7 @@ async function handle(p) {
       realtime = entry
       try {
         entry.live = await openRealtime(p, event => emit({event:'realtime', session, ...event}), {
-          signal:entry.abort.signal,
-          congested:() => process.stdout.writableLength > LAGGING
+          signal:entry.abort.signal
         })
       } catch (error) { if (realtime === entry) realtime = undefined; throw error }
       return {}

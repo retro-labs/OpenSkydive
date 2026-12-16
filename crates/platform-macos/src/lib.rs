@@ -23,6 +23,7 @@ pub fn platform() -> Platform {
         pointer: Arc::new(pointer::Desktop),
         recognizer: Arc::new(vision::Vision),
         speech: Arc::new(speech::Dictation),
+        output: Arc::new(openskydive_audio::Device),
         permissions: Arc::new(permissions::System),
     }
 }

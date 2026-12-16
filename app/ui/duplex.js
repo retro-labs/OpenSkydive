@@ -9,44 +9,7 @@ const labels = {
 }
 const privacy = $('video-info').textContent
 
-// Schedule samples on the output clock, not the timing of individual IPC callbacks.
-// Closing the context discards the whole queue, including sources not started yet.
-class Speaker {
-  open() {
-    this.close()
-    const audio = this.audio = new AudioContext()
-    this.next = 0
-    audio.resume().catch(() => {
-      if (audio === this.audio) $('video-status').textContent = '无法播放语音，请检查声音输出设备'
-    })
-  }
-
-  play(base64) {
-    const audio = this.audio
-    if (!audio || !base64 || this.next > audio.currentTime + 3) return
-    const raw = atob(base64)
-    if (!raw.length || raw.length % 4) return
-    const bytes = new Uint8Array(raw.length)
-    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
-    const samples = new Float32Array(bytes.buffer)
-    const buffer = audio.createBuffer(1, samples.length, 24000)
-    buffer.copyToChannel(samples, 0)
-    const source = audio.createBufferSource()
-    source.buffer = buffer
-    source.connect(audio.destination)
-    if (this.next < audio.currentTime || !this.next) this.next = audio.currentTime + 0.16
-    source.start(this.next)
-    this.next += buffer.duration
-  }
-
-  close() {
-    this.audio?.close()
-    this.audio = null
-  }
-}
-
 export async function duplexPanel(macos, command) {
-  const speaker = new Speaker()
   const action = $('video-action')
   const preview = $('desktop-frame')
   const status = $('video-status')
@@ -62,7 +25,6 @@ export async function duplexPanel(macos, command) {
   let starting = false
 
   function dispose() {
-    speaker.close()
     clearInterval(timer)
     elapsed.hidden = true
     streamId = null
@@ -73,9 +35,6 @@ export async function duplexPanel(macos, command) {
     url = null
   }
 
-  await listen('playback', ({ payload: [tag, data] }) => {
-    if (streamId && tag === streamId) speaker.play(data)
-  })
   await listen('preview', ({ payload: [tag, jpeg] }) => {
     if (!streamId || tag !== streamId) return
     if (url) URL.revokeObjectURL(url)
@@ -171,8 +130,6 @@ export async function duplexPanel(macos, command) {
     starting = true
     paint()
     try {
-      // WebKit requires playback to be unlocked by the user's own gesture.
-      speaker.open()
       await command('toggleDuplex')
       // A repeated refusal can leave the view identical, with no new event to paint.
       const current = await invoke('view')

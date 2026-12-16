@@ -152,6 +152,8 @@
     { "valid": true, "value": { "method": "frame", "session": "s1", "data": "QQ==" } },
     { "valid": true, "value": { "method": "result", "session": "s1", "call": "c1", "name": "scroll", "output": "正在向下滚动" } },
     { "valid": true, "value": { "method": "result", "session": "s1", "call": "c1", "name": "scroll", "error": "滚动需要辅助功能权限" } },
+    { "valid": true, "value": { "method": "played", "session": "s1", "samples": 2400, "interrupt": false } },
+    { "valid": false, "value": { "method": "played", "session": "s1", "samples": -1, "interrupt": true } },
     { "valid": true, "value": { "method": "hangup", "session": "s1" } },
     { "valid": false, "value": { "method": "audio", "data": "AAA=" } },
     { "valid": false, "value": { "id": "r3", "method": "realtime", "provider": "gemini", "key": "sample", "rate": 16000, "instructions": "x", "tools": [] } },
@@ -208,6 +210,7 @@
   "comniEvent": [
     { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "reply", "text": "这是一个表格" } },
     { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "playback", "data": "AAAAAAAAAD8=" } },
+    { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "timing", "wallMs": 450, "decodeMs": 310, "visionTokens": 64, "droppedInput": 0 } },
     { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "turn" } },
     { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "closed", "error": "Comni 已断开 · 上下文已满，请重新开始" } },
     { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "playback" } },

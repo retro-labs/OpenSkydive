@@ -286,16 +286,60 @@ it('playback is whole Float32 samples within range, and silence or garbage is no
   conn.send({ type: 'result', is_listen: false, text: '', audio_data: '' })
   await ev.quiet()
 })
-it('playback is dropped, not delayed, while the application lags', async t => {
-  let lagging = true
-  const { conn, ev } = await session(t, {}, { congested: () => lagging })
+it('a blocked pipe resumes in order, including speech after the text ended', async t => {
+  const s = await server(t), heard = []
+  let full = true
+  const turn = Promise.withResolvers()
+  const opening = open(setup(), e => {
+    heard.push(e)
+    if (e.kind === 'turn') turn.resolve()
+    return !full
+  }, { WebSocket: redirect(s) })
+  const conn = await s.next()
+  conn.send({ type: 'queue_done' })
+  await conn.json()
+  conn.send({ type: 'prepared' })
+  const live = await opening
+  t.after(() => live.close())
   conn.send({ type: 'audio_only', audio_data: floats([0.5]) })
-  conn.send({ type: 'result', is_listen: false, text: '字', audio_data: floats([0.5]) })
-  assert.deepEqual(await ev.take(), { kind: 'reply', text: '字' })
-  await ev.quiet()
-  lagging = false
   conn.send({ type: 'audio_only', audio_data: floats([0.25]) })
-  assert.deepEqual(await ev.take(), { kind: 'playback', data: floats([0.25]) })
+  conn.send({ type: 'result', is_listen: false, text: '字' })
+  conn.send({ type: 'result', is_listen: true })
+  await turn.promise
+  assert.deepEqual(heard.map(e => e.kind), ['playback', 'reply', 'turn'])
+  full = false
+  live.drain()
+  assert.deepEqual(heard.filter(e => e.kind === 'playback').map(e => unfloat(e.data)), [[0.5], [0.25]])
+})
+it('native credits pace large bursts without losing samples and a cut discards only the tail', async t => {
+  const { conn, live, ev } = await session(t)
+  const samples = Buffer.alloc(4 * 24000 * 4)
+  samples.writeFloatLE(0.5, 3 * 24000 * 4)
+  conn.send({ type: 'audio_only', audio_data: samples.toString('base64') })
+  for (let i = 0; i < 3; i++) assert.equal(Buffer.from((await ev.take()).data, 'base64').length, 96000)
+  live.played(72001, false)
+  await ev.quiet()
+  live.played(1, false)
+  assert.deepEqual(unfloat((await ev.take()).data), [0.5])
+  live.played(72000, true)
+  conn.send({ type: 'audio_only', audio_data: floats([0.75]) })
+  assert.deepEqual(unfloat((await ev.take()).data), [0.75])
+})
+it('a permanently stalled output ends explicitly rather than skipping words', async t => {
+  const { conn, ev } = await session(t)
+  const data = Buffer.alloc(96000).toString('base64')
+  for (let i = 0; i < 9; i++) conn.send({ type: 'audio_only', audio_data: data })
+  for (let i = 0; i < 3; i++) assert.equal((await ev.take()).kind, 'playback')
+  assert.match((await ev.take()).error, /输出积压/)
+  await conn.closed
+})
+it('timings distinguish total worker time from generation and count skipped input', async t => {
+  const { conn, live, ev } = await session(t)
+  for (const m of [1, 2, 3]) live.audio(second(m))
+  live.frame(JPEG)
+  await conn.json()
+  conn.send({ type: 'result', is_listen: true, wall_clock_ms: 421.7, cost_all_ms: 202.1, vision_tokens: 64 })
+  assert.deepEqual(await ev.take(), { kind: 'timing', wallMs: 422, decodeMs: 202, visionTokens: 64, droppedInput: 1 })
 })
 it('a full context ends the session with an error and stops sending', async t => {
   const { conn, live, ev } = await session(t)
@@ -408,6 +452,24 @@ it('bridge: a new session replaces one still connecting, whose socket closes and
   later.send({ type: 'result', is_listen: true })
   assert.deepEqual(await b.line(), { event: 'realtime', session: 's2', kind: 'turn' })
   await b.quiet()
+})
+it('bridge: a four-second burst survives stdout backpressure and waits for actual device credits', async t => {
+  const s = await server(t), b = bridge(t, s)
+  b.send(dial('r1', 'voice'))
+  const conn = await s.next()
+  conn.send({ type: 'queue_done' })
+  await conn.json()
+  conn.send({ type: 'prepared' })
+  assert.deepEqual(await b.line(), { id: 'r1' })
+  const audio = Buffer.alloc(4 * 96000)
+  for (let i = 0; i < 4; i++) audio.writeFloatLE((i + 1) / 4, i * 96000)
+  conn.send({ type: 'audio_only', audio_data: audio.toString('base64') })
+  const next = async () => Buffer.from((await b.line()).data, 'base64').readFloatLE()
+  assert.deepEqual([await next(), await next(), await next()], [0.25, 0.5, 0.75])
+  b.send({ method: 'played', session: 'old', samples: 24000, interrupt: false })
+  await b.quiet()
+  b.send({ method: 'played', session: 'voice', samples: 24000, interrupt: false })
+  assert.equal(await next(), 1)
 })
 it('bridge: closing stdin while Comni queues closes the socket and exits', async t => {
   const s = await server(t), b = bridge(t, s)

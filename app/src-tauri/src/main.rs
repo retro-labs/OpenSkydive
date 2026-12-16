@@ -127,10 +127,6 @@ impl Shell for Window {
         let _ = self.0.emit_to(MAIN, "send", ());
     }
 
-    fn playback(&self, tag: u64, data: &str) {
-        let _ = self.0.emit_to(MAIN, "playback", (tag, data));
-    }
-
     fn preview(&self, tag: u64, jpeg: &[u8]) {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         let _ = self.0.emit_to(MAIN, "preview", (tag, STANDARD.encode(jpeg)));

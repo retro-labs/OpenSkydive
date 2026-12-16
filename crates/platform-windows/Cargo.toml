@@ -13,6 +13,7 @@ publish.workspace = true
 name = "openskydive_platform_windows"
 
 [target.'cfg(windows)'.dependencies]
+openskydive-audio = { path = "../audio" }
 openskydive-core.workspace = true
 openskydive-platform.workspace = true
 windows = { version = "0.62", features = [

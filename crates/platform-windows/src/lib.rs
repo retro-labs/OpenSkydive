@@ -59,6 +59,7 @@ pub fn platform() -> Platform {
         pointer: system.clone(),
         recognizer: system.clone(),
         speech: system.clone(),
+        output: Arc::new(openskydive_audio::Device),
         permissions: system,
     }
 }

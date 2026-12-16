@@ -230,7 +230,7 @@ function openai(ctx, setup) {
 // emit(event): receives the realtime events without `event` and `session`.
 // options: WebSocket (constructor, default globalThis.WebSocket), timeout (connect + setup limit in ms, default 15000),
 //   queueTimeout (comni only: limit in ms for waiting in its queue and for the worker to load, default 120000),
-//   congested (comni only: () => true while the consumer lags and playback should be dropped),
+//   Comni's emit may return false for a full pipe; call drain once the pipe is writable again.
 //   signal (AbortSignal: aborting while connecting closes the sockets and rejects).
 export async function open(setup, emit, options = {}) {
   const service = Object.hasOwn(services, setup.provider) ? services[setup.provider] : undefined
@@ -255,7 +255,6 @@ export async function open(setup, emit, options = {}) {
     WS: options.WebSocket ?? globalThis.WebSocket,
     timeout: options.timeout ?? 15_000,
     queueTimeout: options.queueTimeout ?? 120_000,
-    congested: options.congested,
     dial: (...args) => dial(ctx, ...args),
     send: sendJson,
     failure: reason => Object.assign(Error(cap(`无法连接 ${title}，${hint}${reason ? ' · ' + reason : ''}`)), { reason: clean(reason ?? '') }),
@@ -283,5 +282,8 @@ export async function open(setup, emit, options = {}) {
   try { await session.ready } catch (error) { stop(); throw signal?.aborted ? cancelled() : error } finally { signal?.removeEventListener('abort', abort) }
   if (signal?.aborted) { stop(); throw cancelled() }
   const guard = action => (...args) => { if (!ctx.closed) action?.(...args) }
-  return { audio: guard(session.audio), frame: guard(session.frame), result: guard(session.result), close: stop }
+  return {
+    audio: guard(session.audio), frame: guard(session.frame), result: guard(session.result),
+    drain: guard(session.drain), played: guard(session.played), close: stop
+  }
 }

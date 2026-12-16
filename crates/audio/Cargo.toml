@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "openskydive-audio"
+description = "Native full-duplex voice playback on Core Audio and WASAPI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+openskydive-core.workspace = true
+openskydive-platform.workspace = true
+rtrb = "0.4"
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+cpal = "0.17.3"
