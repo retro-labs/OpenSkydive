@@ -1,0 +1,10 @@
+{
+  "name": "openskydive-dsh",
+  "version": "0.2.0",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "exports": { ".": "./index.mjs", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
+  "files": ["*.mjs", "cordis.patch.yml", "locale/*.json", "icon.svg"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

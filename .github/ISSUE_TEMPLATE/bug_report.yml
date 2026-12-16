@@ -1,0 +1,26 @@
+name: 缺陷报告 / Bug report
+description: 提供可复现的异常行为 / Report a reproducible problem
+body:
+  - type: markdown
+    attributes:
+      value: 请先移除私有对话与凭据。安全问题请参阅 SECURITY.md。 / Redact private data. See SECURITY.md for security reports.
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境 / Environment
+      description: 提交或版本、macOS 版本、芯片架构，若相关请附客户端及版本。 / Revision, macOS, CPU and client version if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: 从启动应用开始，说明选择的会话和操作顺序。 / Include the session type and actions in order.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 预期与实际结果 / Expected and actual behavior
+    validations:
+      required: true

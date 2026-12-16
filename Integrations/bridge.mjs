@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import { createInterface } from 'node:readline'
+import { randomUUID } from 'node:crypto'
+import { makeClient, sessions } from './clients.mjs'
+import { listen } from './dsh/socket.mjs'
+
+const emit = value => process.stdout.write(JSON.stringify(value) + '\n')
+const callbacks = new Map()
+let client, binding, active, desktop, connecting, stopping
+function forward(command) {
+  if (callbacks.size >= 8) throw Error('Desktop busy')
+  const id = randomUUID()
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { callbacks.delete(id); reject(Error('Desktop timeout')) }, 6000)
+    callbacks.set(id, result => {
+      clearTimeout(timer)
+      if (result.error) reject(Error(result.error))
+      else resolve(result)
+    })
+    emit({ ...command, event:'desktop', id })
+  })
+}
+async function stop() {
+  if (stopping) return stopping
+  if (!active) return '当前无活动请求'
+  const current = active
+  current.abort()
+  stopping = Promise.resolve().then(() => client.stop()).finally(() => { stopping = undefined })
+  return stopping
+}
+async function handle(p) {
+  switch (p.method) {
+    case 'sessions': return {sessions: await sessions()}
+    case 'desktop':
+      if (!desktop) desktop = listen('desktop', p => p.tool === 'ping' ? {ok:true} : forward(p))
+      return {host:desktop.name}
+    case 'connect': {
+      if (active || connecting || stopping) throw Error('请等待上一条请求结束')
+      connecting = true
+      let candidate
+      try {
+        candidate = makeClient(p)
+        const info = await candidate.connect()
+        client?.close()
+        client = candidate
+        binding = randomUUID()
+        return {...info,binding}
+      } catch (error) { candidate?.close(); throw error }
+      finally { connecting = false }
+    }
+    case 'disconnect':
+      if (active || stopping) await stop()
+      client?.close(); client = binding = null
+      return {}
+  }
+  if (!client || binding !== p.binding || connecting) throw Error('会话绑定已失效')
+  if (p.method === 'stop') return {text:await stop()}
+  if (p.method === 'steer' || p.method === 'queue') {
+    if (!active || stopping || !client.revise) throw Error('当前无法更改任务')
+    await client.revise(p.method,p.text)
+    return {text:p.method === 'steer' ? '宿主接受改口' : '已加入宿主队列'}
+  }
+  if (p.method !== 'send' || active || stopping) throw Error('会话忙碌或命令无效')
+  const controller = active = new AbortController()
+  try { return {text:await client.send(p, controller.signal)} }
+  finally { if (active === controller) active = null }
+}
+const lines = createInterface({input:process.stdin})
+lines.on('line', async line => {
+  let p
+  try {
+    p = JSON.parse(line)
+    if (p.method === 'answer') {
+      callbacks.get(p.id)?.(p); callbacks.delete(p.id); return
+    }
+    const response = await handle(p)
+    emit({ id:p.id, ...response })
+  } catch (error) { emit({id:p?.id,error:String(error.message).slice(0,300)}) }
+})
+let exiting = false
+async function shutdown() {
+  if (exiting) return
+  exiting = true
+  desktop?.close()
+  try { await stop() } catch {}
+  client?.close()
+  process.exit(0)
+}
+lines.on('close', shutdown)
+process.once('SIGTERM', shutdown)

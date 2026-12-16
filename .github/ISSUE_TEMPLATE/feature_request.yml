@@ -1,0 +1,22 @@
+name: 功能建议 / Feature request
+description: 描述使用场景或新的客户端接入 / Propose a workflow or client integration
+body:
+  - type: textarea
+    id: workflow
+    attributes:
+      label: 使用场景 / Use case
+      description: 想完成什么任务？目前在哪一步受阻？ / What do you want to do and where do you get stuck?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 验收方式 / Expected outcome
+      description: 描述一组能判断功能是否生效的操作。 / Give an example that demonstrates success.
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: 客户端及参考资料 / Client and references
+      description: 可提供客户端版本、公开文档或现有接口。 / Include a version or public API reference if available.

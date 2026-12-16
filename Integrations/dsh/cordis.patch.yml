@@ -1,0 +1,4 @@
+- insert:
+    - id: openskydive-session-bridge
+      name: openskydive-dsh
+      config: {}

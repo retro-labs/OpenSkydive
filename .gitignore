@@ -1,0 +1,15 @@
+# SwiftPM and Xcode build state
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xcarchive
+*.dSYM/
+*.xctestplan.user
+
+# macOS and local settings
+.DS_Store
+.env
+.env.*
+!.env.example
