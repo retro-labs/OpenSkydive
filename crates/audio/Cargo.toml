@@ -15,4 +15,4 @@ openskydive-platform.workspace = true
 rtrb = "0.4"
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
-cpal = "0.17.3"
+cpal = "0.18.2"
