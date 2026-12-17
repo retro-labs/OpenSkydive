@@ -261,6 +261,10 @@ function openai(ctx, setup) {
 //   Comni's emit may return false for a full pipe; call drain once the pipe is writable again.
 //   signal (AbortSignal: aborting while connecting closes the sockets and rejects).
 export async function open(setup, emit, options = {}) {
+  if (setup.provider === 'minicpm') {
+    const { openMini } = await import('./minicpm.mjs')
+    return openMini(setup, emit, options)
+  }
   const service = Object.hasOwn(services, setup.provider) ? services[setup.provider] : undefined
   if (!service) throw Error(`不支持的实时服务：${String(setup.provider).slice(0, 40)}`)
   const { title, hint } = service

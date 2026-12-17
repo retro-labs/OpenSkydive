@@ -8,6 +8,8 @@
 
 mod desktop;
 mod gate;
+mod plan;
+pub use plan::{Choice, SelectionPlan};
 mod intent;
 mod session;
 pub mod speech;

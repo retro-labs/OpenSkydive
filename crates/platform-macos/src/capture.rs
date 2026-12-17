@@ -2,7 +2,9 @@
 
 //! Screenshots of a display or a part of it through ScreenCaptureKit, delivered as JPEG.
 
+mod stream;
 use std::sync::Arc;
+pub(crate) use stream::open;
 
 use block2::RcBlock;
 use objc2::AnyThread;
@@ -89,13 +91,24 @@ fn shoot(
     output: Output,
     tx: &Arc<Sender<Shot>>,
 ) {
+    match configuration(content, display, rect, output) {
+        Ok((filter, config)) => deliver(&filter, &config, output.quality, tx.clone()),
+        Err(error) => tx.send(Err(error)),
+    }
+}
+
+fn configuration(
+    content: &SCShareableContent,
+    display: CGDirectDisplayID,
+    rect: CGRect,
+    output: Output,
+) -> Result<(Retained<SCContentFilter>, Retained<SCStreamConfiguration>), Failure> {
     // SAFETY: plain property reads on live objects.
     let screen = unsafe { content.displays() }
         .iter()
         .find(|screen| unsafe { screen.displayID() } == display);
     let Some(screen) = screen else {
-        tx.send(Err("显示器已变化".into()));
-        return;
+        return Err("显示器已变化".into());
     };
     let own = std::process::id() as i32;
     // SAFETY: plain property reads on live objects.
@@ -127,7 +140,7 @@ fn shoot(
         config.setShowsCursor(output.cursor);
         config
     };
-    deliver(&filter, &config, output.quality, tx.clone());
+    Ok((filter, config))
 }
 
 fn deliver(filter: &SCContentFilter, config: &SCStreamConfiguration, quality: f64, tx: Arc<Sender<Shot>>) {

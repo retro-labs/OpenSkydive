@@ -202,13 +202,15 @@
       "oneOf": [
         {
           "type": "object",
+          "if": { "properties": { "provider": { "const": "minicpm" } } },
+          "then": { "properties": { "key": { "const": "" }, "model": { "const": "" }, "baseUrl": { "const": "" }, "rate": { "const": 16000 } } },
           "required": ["id", "method", "session", "provider", "key", "rate", "instructions", "tools"],
           "additionalProperties": false,
           "properties": {
             "id": { "type": "string" },
             "method": { "const": "realtime" },
             "session": { "type": "string", "minLength": 1 },
-            "provider": { "enum": ["gemini", "openai", "comni"] },
+            "provider": { "enum": ["gemini", "openai", "comni", "minicpm"] },
             "key": { "type": "string" },
             "rate": { "type": "number", "minimum": 1 },
             "model": { "type": "string" },
@@ -227,6 +229,14 @@
                 }
               }
             }
+          }
+        },
+        {
+          "description": "Local MiniCPM text turn. A new turn replaces the old one. Call IDs are prefixed with the engine-issued turn ID.",
+          "type": "object", "additionalProperties": false, "required": ["method", "session", "turn", "text"],
+          "properties": {
+            "method": { "const": "task" }, "session": { "type": "string", "minLength": 1 },
+            "turn": { "type": "string", "pattern": "^t[0-9]+$" }, "text": { "type": "string", "minLength": 1, "maxLength": 1000 }
           }
         },
         {
@@ -295,7 +305,8 @@
       "properties": {
         "event": { "const": "realtime" },
         "session": { "type": "string", "minLength": 1 },
-        "kind": { "enum": ["heard", "reply", "call", "cancel", "turn", "playback", "timing", "closed"] },
+        "kind": { "enum": ["heard", "reply", "localReply", "call", "cancel", "turn", "playback", "timing", "closed"] },
+        "turn": { "type": "string", "pattern": "^t[0-9]+$" },
         "wallMs": { "type": "number", "minimum": 0 },
         "decodeMs": { "type": "number", "minimum": 0 },
         "visionTokens": { "type": "number", "minimum": 0 },
@@ -308,9 +319,15 @@
         "error": { "type": "string" }
       },
       "allOf": [
+        { "if": { "properties": { "kind": { "const": "localReply" } } }, "then": { "required": ["turn", "text"] } },
         { "if": { "properties": { "kind": { "enum": ["heard", "reply"] } } }, "then": { "required": ["text"] } },
         { "if": { "properties": { "kind": { "const": "call" } } }, "then": { "required": ["call", "name", "arguments"] } },
         { "if": { "properties": { "kind": { "const": "call" }, "name": { "enum": ["show", "propose"] } }, "required": ["name"] }, "then": { "properties": { "arguments": { "required": ["observation"], "properties": { "observation": { "$ref": "#/$defs/observation" } } } } } },
+        { "if": { "properties": { "kind": { "const": "call" }, "name": { "const": "select" } }, "required": ["name"] }, "then": { "properties": { "arguments": {
+          "description": "One ordered plan in the published observation. One terminal receipt after the final checked state or first failure.",
+          "required": ["observation", "controls"], "additionalProperties": false,
+          "properties": { "observation": { "$ref": "#/$defs/observation" }, "controls": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "pattern": "^c[0-9]+$" } } }
+        } } } },
         { "if": { "properties": { "kind": { "const": "call" }, "name": { "const": "propose" } }, "required": ["name"] }, "then": { "properties": { "arguments": {
           "oneOf": [ { "required": ["control"] }, { "required": ["x", "y"] } ], "dependentRequired": { "x": ["y"], "y": ["x"] },
           "properties": { "control": { "type": "string", "pattern": "^c[0-9]+$" } }

@@ -9,7 +9,7 @@ const { listen } = window.__TAURI__.event
 const $ = id => document.getElementById(id)
 const command = (type, value) => invoke('command', { command: value === undefined ? { type } : { type, value } })
 const titles = { highlight: '圈出位置', click: '点击控件', type: '插入文字', replace: '替换整框', scrollUp: '向上滚动', scrollDown: '向下滚动' }
-const engines = { gemini: 'Gemini', openai: 'OpenAI', comni: 'Comni' }
+const engines = { minicpm: 'MiniCPM-o', gemini: 'Gemini', openai: 'OpenAI', comni: 'Comni' }
 const draft = $('draft')
 const dialog = $('connect')
 const engine = $('realtime')
@@ -103,13 +103,15 @@ function renderComposer() {
   $('live').textContent = view.live ? '结束实时' : view.realtime ? `实时 · ${engines[view.realtime.provider]}` : '实时语音'
   $('live').classList.toggle('recording', view.live)
   draft.placeholder = !remote ? (view.live ? '说「停」打断，说「发送」提交' : dictating ? '正在听写…' : '输入指令，按回车发送')
+    : view.realtime.provider === 'minicpm' ? '询问屏幕内容，或输入要勾选的项目'
     : view.realtime.streaming ? '实时模型在听，也可以直接输入' : '正在接通实时模型…'
   // The model does not write into the draft, so it stays the user's.
   draft.disabled = view.listening && !remote
-  $('queue').hidden = !(running && live)
+  const localTask = remote && view.realtime.provider === 'minicpm'
+  $('queue').hidden = localTask || !(running && live)
   $('queue').disabled = empty
-  $('send').textContent = running ? (live ? '改口' : demo ? '替换' : '等待') : '发送'
-  $('send').disabled = empty || view.busy || view.sampling || (running && !demo && !live)
+  $('send').textContent = localTask ? (view.realtime.localPending ? '替换任务' : '发给本机') : running ? (live ? '改口' : demo ? '替换' : '等待') : '发送'
+  $('send').disabled = empty || (localTask ? !view.realtime.streaming : view.busy || view.sampling || (running && !demo && !live))
   $('stop').disabled = view.busy
 }
 
@@ -121,15 +123,15 @@ function renderDesktop() {
   if (!visible) return
   const { stats, controls, paused, grantWindow, remaining, job } = desktop
   const mode = paused ? '已接管 · 通话继续' : remaining ? `连续选择 · 还可选 ${remaining} 项` : '逐步确认'
-  $('remote-summary').textContent = [mode, job, live.shareControls && !paused && `控件 ${controls}`].filter(Boolean).join(' · ')
+  $('remote-summary').textContent = [mode, desktop.plan, job, live.shareControls && !paused && `控件 ${controls}`].filter(Boolean).join(' · ')
   $('take-over').textContent = paused ? '恢复单步' : '我来接管'
   $('remote-stats').textContent = live.sees ? [
-    `已发 ${stats.frames} 帧`, `去重 ${stats.skipped} 帧`, `采集 P95 ${stats.captureP95Ms} ms`,
+    stats.streaming ? `连续视频 ${stats.videoFrames} 帧` : '定时截图', `已发 ${stats.frames} 帧`, `去重 ${stats.skipped} 帧`, `采集 P95 ${stats.captureP95Ms} ms`,
     stats.steps && `执行与刷新 P95 ${stats.stepP95Ms} ms`, stats.failures && `捕获失败 ${stats.failures} 次`,
     live.shareControls && stats.treeMisses && `控件不可用 ${stats.treeMisses} 次`
   ].filter(Boolean).join(' · ') : '仅声音'
   $('grant-offer').hidden = !grantWindow || !!remaining || !view.pending || paused
-  $('grant-scope').textContent = grantWindow ? `限「${grantWindow}」当前可见的复选框和单选按钮，60 秒内有效。说话、手动点击、滚轮或按键可结束授权。` : ''
+  $('grant-scope').textContent = grantWindow ? `限「${grantWindow}」${desktop.plan ? '计划内的复选框' : '当前可见的复选框和单选按钮'}，60 秒内有效。说话、手动点击、滚轮或按键可结束授权。` : ''
 }
 
 function render(next) {
@@ -162,7 +164,7 @@ function render(next) {
   $('local-status').textContent = needsWindow ? view.status : ''
   $('status').textContent = needsWindow ? '仅在本机读取控件，不截图，不连接 Agent。' : view.status
   $('streaming').hidden = !streaming
-  if (streaming) $('streaming').textContent = `${view.realtime.sees ? '声音和屏幕' : '声音'} → ${view.realtime.title}`
+  if (streaming) $('streaming').textContent = view.realtime.provider === 'minicpm' ? '本机识别 · 屏幕 → MiniCPM-o' : `${view.realtime.sees ? '声音和屏幕' : '声音'} → ${view.realtime.title}`
   $('connecting').hidden = !view.connecting
   renderConnect()
   renderDuplex(view)
@@ -176,7 +178,8 @@ function clearDraft() {
 }
 
 async function send() {
-  if (await invoke('submit', { text: draft.value })) clearDraft()
+  const localSession = view.realtime?.localSession ?? null
+  if (await invoke('submit', { text: draft.value, localSession })) clearDraft()
   renderComposer()
   draft.focus()
 }
@@ -272,9 +275,10 @@ $('connect-form').onsubmit = event => {
 // Engine of the live voice session
 
 function renderEngine() {
-  const remote = !!$('rt-provider').value
-  for (const panel of engine.querySelectorAll('[data-engine]')) panel.hidden = (panel.dataset.engine === 'remote') !== remote
-  $('rt-save').disabled = remote && !$('rt-key').value.trim()
+  const provider = $('rt-provider').value
+  const mode = !provider ? 'local' : provider === 'minicpm' ? 'minicpm' : 'remote'
+  for (const panel of engine.querySelectorAll('[data-engine]')) panel.hidden = panel.dataset.engine !== mode
+  $('rt-save').disabled = mode === 'remote' && !$('rt-key').value.trim()
   fit()
 }
 
@@ -285,7 +289,8 @@ $('open-realtime').onclick = () => {
   $('rt-key').value = chosen ? key : ''
   $('rt-model').value = chosen?.model ?? ''
   $('rt-base').value = chosen?.baseUrl ?? ''
-  $('rt-acts').checked = !!chosen?.acts
+  $('rt-select').checked = chosen?.provider === 'minicpm' && chosen.acts
+  $('rt-acts').checked = chosen?.provider !== 'minicpm' && !!chosen?.acts
   $('rt-controls').checked = !!chosen?.shareControls
   $('rt-share-reply').checked = !!chosen?.shareAgentReply
   engine.showModal()
@@ -299,6 +304,7 @@ engine.onclose = () => {
 }
 $('rt-cancel').onclick = () => engine.close()
 $('rt-provider').onchange = () => {
+  $('rt-select').checked = $('rt-acts').checked = false
   $('rt-key').value = ''
   $('rt-controls').checked = false
   $('rt-share-reply').checked = false
@@ -313,7 +319,7 @@ $('realtime-form').onsubmit = event => {
   event.preventDefault()
   const provider = $('rt-provider').value
   key = provider ? $('rt-key').value.trim() : ''
-  command('realtime', provider ? {
+  command('realtime', provider === 'minicpm' ? { provider, key: '', acts: $('rt-select').checked, shareControls: $('rt-select').checked } : provider ? {
     provider, key, model: $('rt-model').value.trim(), baseUrl: $('rt-base').value.trim(), acts: $('rt-acts').checked,
     shareControls: $('rt-controls').checked, shareAgentReply: $('rt-share-reply').checked
   } : null)

@@ -245,11 +245,16 @@
         <label>引擎
           <select id="rt-provider">
             <option value="">本机口令 · 不联网</option>
+            <option value="minicpm">MiniCPM-o · 本机视觉</option>
             <option value="gemini">Gemini Live</option>
             <option value="openai">OpenAI Realtime</option>
           </select>
         </label>
         <div data-engine="local">在这台电脑上识别口令，只能滚动、停止和发送草稿。声音不离开本机。</div>
+        <div data-engine="minicpm">
+          <p>仅限 macOS。使用本机语音识别和本地 GGUF 模型，支持屏幕问答。开启实时后可说话或输入，指针应放在目标窗口内。</p>
+          <label><input type="checkbox" id="rt-select" /> 让本机模型读取控件并提出勾选计划，默认逐步确认</label>
+        </div>
         <div data-engine="remote">
           <p>开启实时语音后，麦克风的声音和指针所在显示器的画面会持续发送给所选服务，直到你结束实时语音。费用按该服务的价格计。本应用的窗口不在画面里，其他窗口的内容都在。已连接 Agent 时，它可以把你说的任务直接交给 Agent。</p>
           <input id="rt-key" type="password" placeholder="API 密钥，只保留到退出应用" autocomplete="off" />

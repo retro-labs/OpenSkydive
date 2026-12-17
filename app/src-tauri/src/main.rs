@@ -176,8 +176,11 @@ fn command(desk: State<'_, Desk>, command: Command) {
 }
 
 #[tauri::command]
-async fn submit(desk: State<'_, Desk>, text: String) -> Result<bool, String> {
-    Ok(desk.engine.submit(text).await)
+async fn submit(desk: State<'_, Desk>, text: String, local_session: Option<u64>) -> Result<bool, String> {
+    Ok(match local_session {
+        Some(session) => desk.engine.submit_local(session, text).await,
+        None => desk.engine.submit(text).await,
+    })
 }
 
 #[tauri::command]

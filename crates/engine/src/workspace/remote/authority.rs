@@ -43,10 +43,14 @@ impl Call {
             .as_ref()
             .map(|g| g.anchor)
             .or_else(|| self.authority.candidate.as_ref().map(|(_, at)| *at))
+            .or_else(|| self.plan.as_ref().and_then(|run| run.anchor))
     }
     fn offer(&self) -> Option<(Point, Vec<String>)> {
         let (first, anchor) = self.authority.candidate.as_ref()?;
         let mut choices = self.scene.choices();
+        if let Some(run) = &self.plan {
+            choices.retain(|c| run.plan.remaining().any(|id| c == id));
+        }
         if !choices.contains(first) || choices.len() < 2 {
             return None;
         }
@@ -77,6 +81,7 @@ impl Workspace {
         let c = self.call.as_ref().filter(|c| c.playout.is_none())?;
         Some(LiveDesktopView {
             stats: c.metrics.counters.clone(),
+            plan: c.plan.as_ref().map(|r| r.plan.summary()),
             controls: c.scene.len(),
             paused: c.authority.paused,
             remaining: c.authority.grant.as_ref().map_or(0, |g| g.clicks.remaining()),
@@ -160,6 +165,8 @@ impl Workspace {
             return;
         };
         c.authority.paused = paused;
+        c.turn = None;
+        c.task.clear();
         c.revoke();
         c.invalidate();
         c.scene.clear();

@@ -20,6 +20,7 @@ pub struct Spot {
     pub description: String,
     pub jpeg: Result<Vec<u8>, Failure>,
     pub outcome: Result<Performed, Failure>,
+    pub checked: Arc<std::sync::atomic::AtomicBool>,
     pub field: Option<Arc<Mutex<String>>>,
 }
 
@@ -36,6 +37,7 @@ impl Default for Spot {
             description: "Offline control".into(),
             jpeg: Ok(vec![0xFF, 0xD8, 0xFF, 0xD9]),
             outcome: Ok(Performed::Observed),
+            checked: Default::default(),
             field: None,
         }
     }
@@ -65,6 +67,8 @@ pub struct Fake {
     pub asking: AtomicBool,
     /// What the next look at the display returns.
     pub frame: Mutex<Result<Frame, Failure>>,
+    pub video: AtomicBool,
+    pub streams: Mutex<Vec<crate::VideoSink>>,
     pub screen_capture: AtomicBool,
     pub accessibility: AtomicBool,
     wheeled: AtomicI64,
@@ -92,6 +96,8 @@ impl Default for Fake {
             microphone: Mutex::new(Ok(())),
             speaker: Arc::default(),
             asking: AtomicBool::new(false),
+            video: AtomicBool::new(false),
+            streams: Mutex::default(),
             frame: Mutex::new(Ok(Frame {
                 jpeg: vec![0xFF, 0xD8, 0x01, 0xFF, 0xD9],
                 screen: crate::Screen {
@@ -190,6 +196,18 @@ struct FakeTarget {
 }
 
 impl Pointer for Fake {
+    fn stream(
+        &self,
+        _: crate::Screen,
+        _: u32,
+        sink: crate::VideoSink,
+    ) -> BoxFuture<'static, Result<crate::VideoStream, Failure>> {
+        if !self.video.load(Ordering::Relaxed) {
+            return Box::pin(async { Err("离线视频未开启".into()) });
+        }
+        self.streams.lock().unwrap().push(sink);
+        Box::pin(async { Ok(Box::new(()) as crate::VideoStream) })
+    }
     fn activity(&self) -> Result<u64, Failure> {
         Ok(self.activity.load(Ordering::Relaxed))
     }
@@ -220,6 +238,7 @@ impl Pointer for Fake {
             .unwrap()
             .iter()
             .map(|node| crate::Control {
+                checked: (node.role == "复选框").then(|| node.spot.checked.load(Ordering::Relaxed)),
                 selection: matches!(node.role.as_str(), "复选框" | "单选按钮"),
                 name: node.name.clone(),
                 role: node.role.clone(),
@@ -300,6 +319,16 @@ impl Target for FakeTarget {
 
     fn editor(&self) -> Option<Box<dyn crate::Editor>> {
         Some(Box::new(Field(self.spot.field.clone()?)))
+    }
+    fn select(&self, permit: &crate::Permit) -> Result<Performed, Failure> {
+        if self.spot.checked.load(Ordering::Relaxed) {
+            return Err("复选框已变更".into());
+        }
+        let result = self.perform(Input::Click, permit)?;
+        if result == Performed::Observed {
+            self.spot.checked.store(true, Ordering::Relaxed);
+        }
+        Ok(result)
     }
     fn perform(&self, input: Input<'_>, permit: &crate::Permit) -> Result<Performed, Failure> {
         let performed = self.spot.outcome.clone()?;

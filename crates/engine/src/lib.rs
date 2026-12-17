@@ -262,6 +262,8 @@ pub struct TargetView {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveStats {
+    pub streaming: bool,
+    pub video_frames: u64,
     pub captures: u64,
     pub frames: u64,
     pub bytes: u64,
@@ -276,6 +278,7 @@ pub struct LiveStats {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveDesktopView {
+    pub plan: Option<String>,
     pub stats: LiveStats,
     pub controls: usize,
     pub grant_window: Option<String>,
@@ -288,6 +291,9 @@ pub struct LiveDesktopView {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RealtimeView {
+    /// Typed MiniCPM tasks are valid for this live generation only.
+    pub local_session: Option<u64>,
+    pub local_pending: bool,
     pub provider: Provider,
     pub title: &'static str,
     pub model: String,
@@ -363,7 +369,24 @@ impl Engine {
 
     /// Whether the engine took the text. The window then clears its draft.
     pub async fn submit(&self, text: String) -> bool {
-        self.ask(|done| Msg::Submit { text, done }).await.unwrap_or(false)
+        self.ask(|done| Msg::Submit {
+            text,
+            local_session: None,
+            done,
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Never route a late local draft to the currently connected host.
+    pub async fn submit_local(&self, session: u64, text: String) -> bool {
+        self.ask(|done| Msg::Submit {
+            text,
+            local_session: Some(session),
+            done,
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// Steers or queues behind the running request. Whether the engine took the text.

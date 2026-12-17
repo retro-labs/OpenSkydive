@@ -14,9 +14,32 @@
 | P7 · 实时模型（可选） | 引擎测试配合离线替身覆盖：未选服务时不打开通道，按服务的采样率开麦克风，同屏普通采样去重，滚动、圈出、待审操作、转交 Agent，人声停住滚轮，各种结束方式都挂断，系统还在询问麦克风权限时不显示「正在发送」且可以挂断。两个服务的连接器对本机 WebSocket 替身测试了建立会话、收发、工具调用、续接和断开。引擎经真实连接器子进程连到本机 Gemini 替身，说话后滚轮转动，结束后连接关闭。平台层用系统生成的音频缓冲区测试了重采样和人声检测，在宿主终端已有授权时截到 1280 × 720 的整屏 JPEG。打包后的应用在真实窗口里选定 Gemini 并指向本机替身：替身收到请求头里的密钥、默认模型和 3 个滚动工具。授权框未答复时窗口显示「正在打开麦克风」且没有发送提示。授权后真实麦克风的声音以 16 kHz 送达，31.3 秒收到 1,001,598 字节，与实时速率一致。替身的工具调用得到结果，回复显示在状态栏。结束实时语音后连接关闭，之后没有数据 | **没有连接过真实的 Gemini Live 或 OpenAI Realtime**：模型是否按说明调用工具、延迟、费用、会话续接都未验证。应用获得屏幕录制授权后把画面送到服务（这次运行应用没有该权限，只发了声音）。授权框未答复时结束实时语音会挂断（只有引擎测试）。OpenAI 的图片条目删除和 `response.create` 时序只对替身验证过 |
 | P5 · MCP、ACP 与其他客户端 | 真实 stdio MCP 进程经真实连接器子进程到达引擎，未共享时被拒绝，停止后同一请求被拒绝。ACP 与 WorkBuddy 使用测试替身验证收发、取消和冲突判断 | TRAE、Qoder 登录后的模型对话，WorkBuddy 有效令牌的在线往返，三个厂商桌面端实际加载 MCP。「复制 MCP 配置」按钮 |
 
-### 原生窗口与本地模型评测
+### 本机视觉助手与跨应用实测
 
-`make check` 通过，Rust 151 项通过、6 项默认跳过，Node.js 89 项通过，macOS 应用打包并通过本地签名校验。`make test-live` 单独通过 DSH 双会话联调。下述原生评测为额外运行的实机测试，不要求默认离线测试获得系统权限。
+2026 年 12 月 17 日，Apple Silicon 32 GiB、macOS 27.0.1、Node.js 26.15.0、Rust 1.90.0。`make check` 通过，Rust 156 项、Node.js 94 项，Rust 默认跳过 8 项需要额外环境的测试。应用通过本地严格签名校验。`make test-live` 通过 DSH 双会话、后台任务与观察并行、改口和取消测试，移除 2 项，剩余 0 项。
+
+| 阶段 | 实机结果 | 范围 |
+| --- | --- | --- |
+| P6 选择计划 | 7 项勾选任务通过，16 次点击、10 次审核。待审插话、手动接管、首步完成后接管均通过 | 测试脚本发出确认命令。5 项计划用 2 次审核。步骤间保留 350 ms 接管时间，Chrome 原生状态延迟时只重读，不补点 |
+| P7 MiniCPM-o | `make eval-local` 最后一轮 8/8 项任务、3/3 项中断通过。含禁用控件共享的随机四位数屏幕问答。任务 P50 3088 ms、P95 5245 ms，合成语音中断 44.212 ms，模型进程采样峰值 RSS 6694 MiB | 从首帧就绪起算，不含冷启动。每个场景单独启动真实模型与生产连接器。测试使用文本任务和模拟人声检测，未用真人麦克风测试识别或打断 |
+| P8 连续视频 | `make eval-video` 从真实显示器的 `SCStream` 收到 JPEG，校验边界字节和屏幕身份后丢弃 | 单次回调验证。失效回退、换会话丢弃迟到帧由离线测试覆盖。未测长时帧率和云端带宽 |
+| P9 跨窗口任务 | Finder 27.0 定位临时 CSV，Numbers 14.5 打开表格，Chrome 159.0.8154.59 独立配置打开本地表单。`node Tests/Integration/real-apps.mjs WEST` 通过，1 次确认，最终仅选中 `WEST` | 测试驱动负责打开窗口、提取表格中的唯一方向并传给本机助手。模型负责根据浏览器画面与控件规划选择。未验证无脚本跨应用导航、任意表格编辑或登录站点 |
+
+用已获辅助功能和屏幕录制授权的终端运行。`make eval-local` 需要 Swift 与本机模型。`make eval-apps` 随机选择一个方向，也可给脚本指定 `NORTH`、`SOUTH`、`EAST` 或 `WEST`。程序只读取带本轮随机标记的测试窗口，并在结束时清理临时目录。请保持测试窗口可见。两种评测的报告分别在 `target/evaluation/desktop-local.json` 和 `target/evaluation/real-apps.json`。
+
+实测中，样例窗口首次出现时偶尔未通过目标身份或遮挡核验，未发出点击。驱动开始前会等待原生控件能连续被命中。Numbers 在加载时可能只显示标题，短文本也可能被 Vision 漏识别。当前用例等待单元格出现，使用带 `ZONE` 前缀的方向，并按完整单词匹配。读不到唯一方向时停止。上述通过率描述最后一轮，不能外推到任意桌面。
+
+本机模型使用 `llama-server` 0.9.0-dev（build 1，commit `17701e48d`）、MiniCPM-o 4.5 Q4_K_M 与视觉投影 F16。默认路径如下，可通过启动应用时的环境变量覆盖。程序不会下载模型。
+
+| 变量 | 默认路径 |
+| --- | --- |
+| `OSD_LLAMA_SERVER` | `/Applications/Ollama.app/Contents/Resources/llama-server` |
+| `OSD_MINICPM_GGUF` | `~/Models/MiniCPM-o-4_5-gguf/MiniCPM-o-4_5-Q4_K_M.gguf` |
+| `OSD_MINICPM_VISION` | `~/Models/MiniCPM-o-4_5-gguf/vision/MiniCPM-o-4_5-vision-F16.gguf` |
+
+### 原生窗口与本地模型评测（P5 基线）
+
+P5 基线的 `make check` 通过，Rust 151 项通过、6 项默认跳过，Node.js 89 项通过，macOS 应用打包并通过本地签名校验。`make test-live` 单独通过 DSH 双会话联调。下述原生评测为额外运行的实机测试，不要求默认离线测试获得系统权限。
 
 2026 年 12 月 17 日，Apple Silicon、32 GiB、macOS 27.0.1、Swift 6.4.4、Rust 1.90.0、Node.js 26.15.0。两条路径都经过 Rust 引擎、实际 Node.js 连接器、ScreenCaptureKit 和辅助功能。每轮使用同一个可复位的 AppKit 表单，包含 6 个地区复选框。固定脚本作为对照，模型组使用本机 MiniCPM-o 4.5 Q4_K_M、F16 视觉投影和 `llama-server` 0.9.0-dev（17701e48d）。
 
@@ -133,6 +156,8 @@ macOS 27.0.1、Comni 1.0.22、MiniCPM-o 4.5 Q4_K_M：打包后的窗口可切换
 这些是合成音色，应用实际使用的 `SFSpeechRecognizer` 不在三个识别器之内，数字不能当作真人使用时的识别率或延迟。
 
 ## Windows
+
+2026 年 12 月 17 日，`cargo check --offline --target x86_64-pc-windows-msvc -p openskydive-platform-windows -p openskydive-engine -p openskydive-bridge` 通过。本轮没有 Windows 真机测试。Windows 仍缺少实时显示器捕获和可核验的复选框状态，不能启用上述本机视觉操作。
 
 | 项目 | 状态 |
 | --- | --- |

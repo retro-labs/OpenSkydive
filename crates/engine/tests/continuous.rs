@@ -385,3 +385,158 @@ async fn an_unverified_action_ends_the_grant_and_latency_is_measured_after_confi
     b.until(|v| v.pending.is_some()).await;
     assert_eq!(b.desk.inputs(), ["click"]);
 }
+
+#[tokio::test]
+async fn selection_matches_evidence_and_verifies_every_checked_state() {
+    let b = Bench::new(Host::default());
+    b.start(true).await;
+    b.desk.controls.lock().unwrap()[0]
+        .spot
+        .checked
+        .store(true, Ordering::Relaxed);
+    b.read("snapshot").await;
+    b.service
+        .say(Said::Heard("不要选华北。依次勾选华东、华南、西北".into()));
+    let ask = |id, controls| {
+        b.service.call(
+            id,
+            "select",
+            json!({"observation": b.service.observation(), "controls": controls}),
+        )
+    };
+    ask("forbidden", vec!["c1", "c2", "c3"]);
+    ask("reorder", vec!["c2", "c1", "c4"]);
+    ask("duplicate", vec!["c1", "c1", "c4"]);
+    for id in ["forbidden", "reorder", "duplicate"] {
+        assert_eq!(b.receipt(id).await.status, Some(ToolStatus::Rejected));
+    }
+    ask("plan", vec!["c1", "c2", "c4"]);
+    let view = b.until(|v| v.pending.is_some()).await;
+    assert_eq!(view.pending.as_ref().unwrap().label.as_deref(), Some("华南"));
+    assert!(
+        view.realtime
+            .unwrap()
+            .desktop
+            .unwrap()
+            .plan
+            .unwrap()
+            .contains("华东 → 华南 → 西北")
+    );
+    b.engine.command(Command::Grant(view.pending.unwrap()));
+    assert_eq!(b.receipt("plan").await.status, Some(ToolStatus::Completed));
+    assert_eq!(b.desk.inputs(), ["click", "click"]);
+    assert_eq!(b.service.receipts().iter().filter(|r| r.id == "plan").count(), 1);
+    assert_eq!(b.view().await.realtime.unwrap().desktop.unwrap().remaining, 0);
+}
+
+#[tokio::test]
+async fn an_unchanged_checkbox_cannot_be_retried_or_advance_the_plan() {
+    let b = Bench::new(Host::default());
+    b.start(true).await;
+    b.desk.controls.lock().unwrap()[0].spot.outcome = Ok(openskydive_platform::Performed::Accepted);
+    b.read("read").await;
+    b.service.say(Said::Heard("勾选华东和华南".into()));
+    b.service.call(
+        "select",
+        "select",
+        json!({"observation": b.service.observation(), "controls":["c1","c2"]}),
+    );
+    let pending = b.until(|v| v.pending.is_some()).await.pending.unwrap();
+    b.engine.command(Command::Grant(pending));
+    assert_eq!(b.receipt("select").await.status, Some(ToolStatus::Failed));
+    assert_eq!(b.desk.inputs(), ["click"]);
+    assert!(b.view().await.pending.is_none());
+}
+
+#[tokio::test]
+async fn switching_window_between_planned_clicks_stops_the_whole_run() {
+    let b = Bench::new(Host::default());
+    b.start(true).await;
+    b.read("read").await;
+    b.service.say(Said::Heard("勾选华东和华南".into()));
+    b.service.call(
+        "plan",
+        "select",
+        json!({"observation":b.service.observation(), "controls":["c1","c2"]}),
+    );
+    let pending = b.until(|v| v.pending.is_some()).await.pending.unwrap();
+    b.engine.command(Command::Grant(pending));
+    b.until(|v| v.realtime.as_ref().unwrap().desktop.as_ref().unwrap().stats.steps > 0)
+        .await;
+    b.desk.window_id.store(99, Ordering::Relaxed);
+    assert_eq!(b.receipt("plan").await.status, Some(ToolStatus::Stale));
+    assert_eq!(b.desk.inputs(), ["click"]);
+    assert!(b.view().await.pending.is_none());
+}
+
+#[tokio::test]
+async fn local_typed_turn_isolated_from_cloud_agent_and_replaced_calls() {
+    let b = Bench::new(Host::default());
+    *b.desk.controls.lock().unwrap() = window();
+    *b.desk.microphone.lock().unwrap() = Err("没有语音权限".into());
+    b.engine.command(Command::Realtime(Some(RealtimeAccess {
+        provider: Provider::Minicpm,
+        key: "secret".into(),
+        base_url: "https://example.invalid".into(),
+        model: "wrong".into(),
+        share_controls: true,
+        acts: true,
+        share_agent_reply: true,
+    })));
+    b.engine.command(Command::ToggleLive);
+    b.until(|v| v.realtime.as_ref().is_some_and(|r| r.streaming)).await;
+    assert_eq!(b.service.tools(), ["observe", "select"]);
+    {
+        let setups = b.service.setups.lock().unwrap();
+        let access = &setups[0].access;
+        assert!(
+            access.key.is_empty() && access.base_url.is_empty() && access.model.is_empty() && !access.share_agent_reply
+        );
+    }
+    let session = b.view().await.realtime.unwrap().local_session.unwrap();
+    assert!(b.engine.submit_local(session, "勾选华东".into()).await);
+    assert!(b.engine.submit_local(session, "勾选华南".into()).await);
+    let tasks = b.service.tasks();
+    b.service.say(Said::LocalReply {
+        turn: tasks[0].0.clone(),
+        text: "旧答复".into(),
+    });
+    assert_ne!(b.view().await.status, "旧答复");
+    let old = format!("{}-observe", tasks[0].0);
+    let current = format!("{}-observe", tasks[1].0);
+    assert_eq!(b.read(&old).await.status, Some(ToolStatus::Stale));
+    assert_eq!(b.read(&current).await.status, Some(ToolStatus::Ready));
+    let id = format!("{}-select", tasks[1].0);
+    b.service.call(
+        &id,
+        "select",
+        json!({"observation": b.service.observation(), "controls":["c2"]}),
+    );
+    b.until(|v| v.pending.is_some()).await;
+    b.engine.command(Command::TakeOver);
+    assert_eq!(b.receipt(&id).await.status, Some(ToolStatus::Interrupted));
+    assert!(b.desk.inputs().is_empty());
+    b.engine.command(Command::ToggleLive);
+    assert!(!b.engine.submit_local(session, "延迟提交".into()).await);
+}
+
+#[tokio::test]
+async fn video_events_use_only_the_current_stream_and_fail_over_to_observe() {
+    let b = Bench::new(Host::default());
+    b.desk.video.store(true, Ordering::Relaxed);
+    b.start(false).await;
+    let old = b.desk.streams.lock().unwrap()[0].clone();
+    let mut frame = b.desk.frame.lock().unwrap().clone().unwrap();
+    frame.jpeg = vec![1, 2, 3];
+    old(Ok(frame.clone()));
+    b.until(|_| b.service.frames().last() == Some(&frame.jpeg)).await;
+    old(Err("video stopped".into()));
+    assert_eq!(b.read("snapshot").await.status, Some(ToolStatus::Ready));
+    assert!(!b.view().await.realtime.unwrap().desktop.unwrap().stats.streaming);
+    b.engine.command(Command::ToggleLive);
+    b.start(false).await;
+    let before = b.service.frames().len();
+    old(Ok(frame));
+    b.view().await;
+    assert_eq!(b.service.frames().len(), before);
+}

@@ -2,7 +2,8 @@
 // Runs on all platforms without native windows, models or permissions.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { bindPlan, decide, grade, updateControls } from './fixtures/desktop-eval.mjs'
+import { bindPlan, decide } from '../../Integrations/minicpm.mjs'
+import { grade, updateControls } from './fixtures/desktop-eval.mjs'
 
 const list = new Map([['c3', '华北'], ['c8', '西北']])
 test('unsupported selections require one independent review and stop on persistent conflicts', async () => {

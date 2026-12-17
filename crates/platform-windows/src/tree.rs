@@ -684,6 +684,7 @@ impl Scan {
         };
         self.controls.push(Control {
             selection: false,
+            checked: None,
             name: name.clone(),
             role,
             depth,

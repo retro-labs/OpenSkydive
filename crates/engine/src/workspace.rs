@@ -38,6 +38,7 @@ const RECOGNIZED_LIMIT: usize = 1700;
 pub(crate) enum Msg {
     Command(Command),
     Submit {
+        local_session: Option<u64>,
         text: String,
         done: oneshot::Sender<bool>,
     },
@@ -122,6 +123,9 @@ pub(crate) enum Msg {
     /// Time to look at the display for the service.
     Glance(u64),
     WatchGrant(u64),
+    NextPlan(u64),
+    VideoFrame(u64),
+    VideoReady(u64, Option<openskydive_platform::VideoStream>),
     AgentUpdated {
         tag: u64,
         id: String,
@@ -396,6 +400,8 @@ impl Workspace {
             listening: !matches!(self.voice, Voice::Off),
             live: self.live(),
             realtime: self.remote.as_ref().map(|access| RealtimeView {
+                local_session: self.mini().then_some(self.voice_tag),
+                local_pending: self.call.as_ref().is_some_and(|call| call.turn.is_some()),
                 provider: access.provider,
                 title: access.provider.title(),
                 model: access.model.clone(),
@@ -468,8 +474,16 @@ impl Workspace {
     fn handle(&mut self, msg: Msg) -> bool {
         match msg {
             Msg::Command(command) => return self.command(command),
-            Msg::Submit { text, done } => {
-                let _ = done.send(self.submit(text));
+            Msg::Submit {
+                text,
+                local_session,
+                done,
+            } => {
+                let accepted = match local_session {
+                    Some(session) => self.mini() && session == self.voice_tag && self.local_task(&text),
+                    None => !self.mini() && self.submit(text),
+                };
+                let _ = done.send(accepted);
             }
             Msg::Revise { mode, text, done } => {
                 let _ = done.send(self.revise(mode, text));
@@ -571,6 +585,14 @@ impl Workspace {
                                 Mode::Remote => self.answered(tag),
                             };
                         }
+                        Err(failure) if self.mini() => {
+                            self.voice = Voice::On {
+                                mode,
+                                _microphone: Box::new(()),
+                            };
+                            self.answered(tag);
+                            self.status = format!("语音不可用，可输入本机任务 · {failure}");
+                        }
                         Err(failure) => {
                             self.stop_voice();
                             self.status = failure.0;
@@ -582,15 +604,23 @@ impl Workspace {
                 if tag == self.voice_tag && self.mode() == Some(Mode::Controls) {
                     self.heard_local(heard);
                 } else if tag == self.voice_tag {
-                    let live = self.mode() == Some(Mode::Live);
+                    let mini = self.mini();
+                    let live = self.mode() == Some(Mode::Live) || mini;
                     match heard {
                         Heard::Voice(speaking) => {
+                            if mini {
+                                self.sounded(tag, speaking);
+                            }
                             if live {
                                 self.voice_changed(speaking);
                             }
                         }
                         Heard::Text(text) if live => self.transcribed(text),
                         Heard::Text(text) => self.dictation = text,
+                        Heard::Ended(_) if mini => {
+                            self.sounded(tag, false);
+                            self.status = "本机语音已结束，可继续键入任务".into();
+                        }
                         Heard::Ended(failure) => {
                             self.stop_voice();
                             if let Some(failure) = failure {
@@ -639,6 +669,9 @@ impl Workspace {
                 scan,
                 since,
             } => self.looked(tag, result, scan, since),
+            Msg::VideoFrame(tag) => self.video_frame(tag),
+            Msg::VideoReady(tag, stream) => self.video_ready(tag, stream),
+            Msg::NextPlan(tag) => self.next_plan(tag),
             Msg::WatchGrant(tag) => self.watch_grant(tag),
             Msg::AgentUpdated { tag, id, result } => self.job_updated(tag, &id, result),
         }
@@ -1253,7 +1286,11 @@ impl Workspace {
     }
 
     fn perform(&mut self, native: Box<dyn Target>, intent: DesktopIntent) {
+        let select = self.executing_remote() && self.call.as_ref().is_some_and(|c| c.plan.is_some());
         self.dispatch(move |permit| {
+            if select {
+                return native.select(permit);
+            }
             let input = match intent.action {
                 DesktopAction::Click => Input::Click,
                 DesktopAction::Type => Input::Type(intent.text.as_deref().unwrap_or_default()),

@@ -308,6 +308,11 @@ fn read_window(window: &Window, at: CGPoint) -> Result<WindowTree, Failure> {
                 description,
             };
             Control {
+                checked: if draft.role == "复选框" {
+                    checked(&item.element)
+                } else {
+                    None
+                },
                 selection: draft.selection,
                 name: draft.name,
                 role: draft.role,
@@ -318,15 +323,19 @@ fn read_window(window: &Window, at: CGPoint) -> Result<WindowTree, Failure> {
             }
         })
         .collect();
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hash = DefaultHasher::new();
-    (window.pid, window.id).hash(&mut hash);
     Ok(WindowTree {
-        scope: Some(hash.finish()),
+        scope: Some(window_scope(window.pid, window.id)),
         title,
         controls,
         truncated: walk.truncated,
     })
+}
+
+pub(crate) fn window_scope(pid: i32, id: CGWindowID) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    (pid, id).hash(&mut hash);
+    hash.finish()
 }
 
 /// The accessibility window that is the window server's `window`.
@@ -705,6 +714,8 @@ impl Item {
                 && contains(row.bounds, self.point)
         });
         if covered {
+            #[cfg(test)]
+            eprintln!("AX target covered by another window");
             return false;
         }
         self.element.pid() == Some(self.pid)
@@ -788,7 +799,28 @@ impl Editor for Item {
     }
 }
 
+fn checked(element: &Element) -> Option<bool> {
+    let value = element.attribute(ax::VALUE)?;
+    ax::flag(&value).or_else(|| match value.downcast_ref::<CFNumber>()?.as_i32()? {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    })
+}
+
 impl Target for Item {
+    fn select(&self, permit: &Permit) -> Result<Performed, Failure> {
+        if !ax::trusted() || !self.unchanged() {
+            return Err("目标窗口或控件已移动、被遮挡或无法核验，请重新读取窗口".into());
+        }
+        if self.element.string(ax::ROLE).as_deref() != Some("AXCheckBox")
+            || !self.actions.contains(&DesktopAction::Click)
+            || checked(&self.element) != Some(false)
+        {
+            return Err("目标已变化、已选中或无法核验，请重新观察".into());
+        }
+        act(self.element.clone().timeout(ACT_TIMEOUT), Input::Click, permit)
+    }
     fn point(&self) -> Point {
         Point {
             x: self.point.x,
@@ -830,6 +862,41 @@ impl Target for Item {
             return Err("目标窗口或控件已改变、被遮挡或无法核验，请重新读取窗口".into());
         }
         act(self.element.clone().timeout(ACT_TIMEOUT), input, permit)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_window(marker: &str) -> Option<(i32, u32, Rect)> {
+    let rows = windows();
+    let mut hits = rows
+        .iter()
+        .filter(|w| w.layer == 0 && w.alpha > 0. && w.name.as_ref().is_some_and(|n| n.contains(marker)));
+    let hit = hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
+    if marker.starts_with("Table") && !hit.name.as_ref()?.starts_with(marker) {
+        return None;
+    }
+    Some((hit.pid, hit.id, global(hit.bounds)))
+}
+
+#[cfg(test)]
+pub(crate) fn close_fixture(pid: i32, id: u32, marker: &str) {
+    // Numbers drops the extension from its AX title once the CSV is imported.
+    // Never close a different tab, including one opened over the original test window.
+    if !windows().iter().any(|w| w.pid == pid && w.id == id) {
+        return;
+    }
+    let app = Element::application(pid).timeout(READ_TIMEOUT);
+    if let Some(windows) = app.elements("AXWindows", 64)
+        && let Some(root) = windows.into_iter().find(|w| {
+            w.string("AXTitle")
+                .is_some_and(|name| name == marker || name == format!("{marker}.csv"))
+        })
+        && let Some(button) = root.element("AXCloseButton")
+    {
+        button.timeout(ACT_TIMEOUT).perform(ax::PRESS);
     }
 }
 

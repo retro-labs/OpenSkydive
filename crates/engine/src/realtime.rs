@@ -14,6 +14,7 @@ use serde_json::Value;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
+    Minicpm,
     Gemini,
     Openai,
     /// The Comni duplex model on this machine. It hears and sees and answers in sound, and
@@ -24,6 +25,7 @@ pub enum Provider {
 impl Provider {
     pub fn title(self) -> &'static str {
         match self {
+            Provider::Minicpm => "MiniCPM-o 本机",
             Provider::Gemini => "Gemini Live",
             Provider::Openai => "OpenAI Realtime",
             Provider::Comni => "Comni 本机",
@@ -33,7 +35,7 @@ impl Provider {
     /// The sample rate of the sound it takes.
     pub fn rate(self) -> u32 {
         match self {
-            Provider::Gemini | Provider::Comni => 16_000,
+            Provider::Minicpm | Provider::Gemini | Provider::Comni => 16_000,
             Provider::Openai => 24_000,
         }
     }
@@ -71,6 +73,10 @@ impl RealtimeAccess {
             share_agent_reply: false,
             share_controls: false,
         }
+    }
+
+    pub(crate) fn is_minicpm(&self) -> bool {
+        self.provider == Provider::Minicpm
     }
 
     pub(crate) fn is_comni(&self) -> bool {
@@ -113,6 +119,10 @@ pub enum Said {
     Heard(String),
     /// The model's words in this turn so far.
     Reply(String),
+    LocalReply {
+        turn: String,
+        text: String,
+    },
     /// Decoded Float32LE mono at 24 kHz. Only Comni speaks this way.
     Playback(Vec<u8>),
     /// Comni reports aggregate audiovisual time, not vision-only processing time.
@@ -123,7 +133,11 @@ pub enum Said {
         dropped_input: u32,
     },
     /// The model asks for a tool. Answer with [`Line::answer`] under the same id.
-    Call { id: String, name: String, arguments: Value },
+    Call {
+        id: String,
+        name: String,
+        arguments: Value,
+    },
     /// The service withdrew a call because the user spoke on.
     Cancel(String),
     /// The model finished answering what it heard.
@@ -162,6 +176,8 @@ pub struct ControlDelta {
 /// An open session. Dropping the last handle hangs up, after which the listener is not
 /// called again. Nothing here waits for the service.
 pub trait Line: Send + Sync {
+    /// A local turn, never sent to audio providers.
+    fn task(&self, turn: &str, text: &str);
     /// 16-bit mono at the provider's [`Provider::rate`].
     fn audio(&self, samples: &[i16]);
     /// A JPEG of the display. Comni gets one about every second, changed or not.

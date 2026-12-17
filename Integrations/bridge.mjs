@@ -37,11 +37,12 @@ function hangup(entry) {
   entry?.live?.close()
 }
 // Notes have no id and are never answered, not even on failure.
-const notes = new Set(['audio', 'frame', 'result', 'played', 'hangup'])
+const notes = new Set(['task', 'audio', 'frame', 'result', 'played', 'hangup'])
 function note(p) {
   if (p.session !== realtime?.session) return
   const live = realtime.live
   switch (p.method) {
+    case 'task': live?.task?.(p); break
     case 'audio': live?.audio(p.data); break
     case 'frame': live?.frame(p.data, p.observation); break
     case 'played': live?.played(p.samples, p.interrupt); break

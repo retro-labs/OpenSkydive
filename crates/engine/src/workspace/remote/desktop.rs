@@ -15,13 +15,15 @@ use super::{BLIND_AFTER, Call, EDGE, Msg, RealtimeAccess, Refusal, SCALE, Worksp
 
 pub(super) enum Refresh {
     Observe(String),
+    Plan(String),
+    Preflight(String),
     After(String, Performed),
 }
 
 impl Refresh {
     pub(super) fn id(&self) -> &str {
         match self {
-            Self::Observe(id) | Self::After(id, _) => id,
+            Self::Observe(id) | Self::Plan(id) | Self::Preflight(id) | Self::After(id, _) => id,
         }
     }
 
@@ -29,6 +31,7 @@ impl Refresh {
         let observation = if fresh { call.desktop.observation() } else { None };
         let delta = observation.and_then(|obs| call.scene.publish(obs));
         match self {
+            Self::Plan(_) | Self::Preflight(_) => call.end_plan(ToolStatus::Interrupted, "计划核验已中断", true),
             Self::Observe(id) => {
                 if observation.is_some() {
                     call.line.answer(
@@ -75,6 +78,10 @@ impl Call {
 
 impl Workspace {
     pub(super) fn start_look(&mut self, refresh: Option<Refresh>) {
+        self.capture_frame(refresh, None);
+    }
+
+    pub(super) fn capture_frame(&mut self, refresh: Option<Refresh>, video: Option<Frame>) {
         let tag = self.tag();
         let Some(call) = self.call.as_mut() else { return };
         if !call.sees {
@@ -89,16 +96,33 @@ impl Workspace {
         let since = Instant::now();
         call.last_look = Some(since);
         let pointer = self.platform.pointer.clone();
-        let look = pointer.look(EDGE);
+        let look = match video {
+            Some(frame) => Box::pin(async move { Ok(frame) }) as openskydive_platform::BoxFuture<'static, _>,
+            None => pointer.look(EDGE),
+        };
         // Hold the single scan permit inside the worker, even when the receiver times out.
         let tree = if self.remote.as_ref().is_some_and(|a| a.share_controls)
             && !call.authority.paused
             && let Some(at) = call.scan_anchor().or_else(|| pointer.position().ok())
-            && let Ok(guard) = self.scans.clone().try_acquire_owned()
         {
-            Some(tokio::task::spawn_blocking(move || {
-                let _guard = guard;
-                pointer.window(at).ok()
+            let scans = self.scans.clone();
+            let explicit = call.refresh.is_some();
+            Some(tokio::spawn(async move {
+                let guard = if explicit {
+                    timeout(Duration::from_millis(300), scans.acquire_owned())
+                        .await
+                        .ok()?
+                        .ok()?
+                } else {
+                    scans.try_acquire_owned().ok()?
+                };
+                tokio::task::spawn_blocking(move || {
+                    let _guard = guard;
+                    pointer.window(at).ok()
+                })
+                .await
+                .ok()
+                .flatten()
             }))
         } else {
             None
@@ -140,9 +164,13 @@ impl Workspace {
         call.metrics.capture(since);
         let refresh = call.refresh.take();
         let invalidate_review;
+        let mut new_stream = None;
         match result {
             Ok(frame) => {
                 call.failed_looks = 0;
+                if !comni && call.video.as_ref().is_none_or(|v| v.screen != frame.screen) {
+                    new_stream = Some(frame.screen);
+                }
                 let mut hasher = DefaultHasher::new();
                 frame.jpeg.hash(&mut hasher);
                 let hash = hasher.finish();
@@ -154,11 +182,19 @@ impl Workspace {
                 if scan.is_none() && self.remote.as_ref().is_some_and(|a| a.share_controls) && !call.authority.paused {
                     call.metrics.counters.tree_misses += 1;
                 }
-                let changed_tree =
-                    call.scene
-                        .update(frame.screen, scan, call.granted() || call.authority.candidate.is_some());
+                let changed_tree = call.scene.update(
+                    frame.screen,
+                    scan,
+                    call.plan.is_some() || call.granted() || call.authority.candidate.is_some(),
+                );
                 let changed = moved || changed_tree || call.shown != Some(hash);
-                invalidate_review = moved || (call.authority.candidate.is_some() && call.scene.scope() != old_scope);
+                invalidate_review = moved
+                    || (matches!(call.desktop.step(), Some(DesktopStep::Review { .. }))
+                        && call
+                            .plan
+                            .as_ref()
+                            .is_some_and(|r| !r.plan.verify(&call.scene.checkboxes(), &call.scene.headings, false)))
+                    || (call.authority.candidate.is_some() && call.scene.scope() != old_scope);
                 if moved || call.scope_changed() {
                     call.revoke();
                 }
@@ -179,6 +215,13 @@ impl Workspace {
                     call.metrics.counters.skipped += 1;
                 }
                 if let Some(refresh) = refresh {
+                    if matches!(refresh, Refresh::Plan(_) | Refresh::Preflight(_)) {
+                        if let Some(screen) = new_stream {
+                            self.start_video(screen);
+                        }
+                        self.continue_plan(matches!(refresh, Refresh::Plan(_)));
+                        return;
+                    }
                     refresh.finish(call, true);
                 }
             }
@@ -200,12 +243,17 @@ impl Workspace {
                         return;
                     }
                     call.sees = false;
+                    call.video = None;
+                    call.metrics.counters.streaming = false;
                     self.status = format!("实时模型看不到屏幕了 · {failure}");
                 }
             }
         }
         if invalidate_review && matches!(call.desktop.step(), Some(DesktopStep::Review { .. })) {
             self.cancel_step(ToolStatus::Stale, "画面已失效，请重新观察", true);
+        }
+        if let Some(screen) = new_stream {
+            self.start_video(screen);
         }
     }
 
@@ -271,11 +319,17 @@ impl Workspace {
 
     pub(in crate::workspace) fn cancel_step(&mut self, status: ToolStatus, reason: &str, answer: bool) {
         let Some(call) = self.call.as_mut() else { return };
-        let Some(step) = call.desktop.step() else { return };
+        let Some(step) = call.desktop.step() else {
+            call.end_plan(status, reason, answer);
+            return;
+        };
         if matches!(step, DesktopStep::Executing { .. })
             && let Some(permit) = &self.performing
         {
             if !permit.revoke_if_unused() && answer {
+                if let Some(run) = &mut call.plan {
+                    run.interrupted = true;
+                }
                 // Already handed off. Only the worker can say what happened.
                 return;
             }
@@ -284,7 +338,9 @@ impl Workspace {
         call.revoke();
         call.metrics.started = None;
         let step = call.desktop.finish_step().unwrap();
-        if answer {
+        if call.plan.is_some() {
+            call.end_plan(status, reason, answer);
+        } else if answer {
             call.line
                 .answer(step.call(), "propose", Err(reason), Some(status), None, None);
         }
@@ -309,6 +365,16 @@ impl Workspace {
             call.metrics.terminal();
         }
         call.invalidate();
+        if let Some(run) = &call.plan {
+            if run.interrupted {
+                call.end_plan(ToolStatus::Interrupted, "用户已中断，已提交的操作请在窗口核对", true);
+            } else if result.is_ok() {
+                self.start_look(Some(Refresh::Plan(id)));
+            } else {
+                call.end_plan(ToolStatus::Failed, "未能执行勾选，计划已停止", true);
+            }
+            return;
+        }
         match result {
             Ok(performed) => self.start_look(Some(Refresh::After(id, *performed))),
             Err(_) => call.line.answer(

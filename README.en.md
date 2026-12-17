@@ -27,6 +27,14 @@ Dictation and system permissions on macOS need the bundled app. On Windows the s
 6. Choose 连接 Agent (Connect Agent). Review the target description and optional image before sending. In single-step mode, a proposal requires one local confirmation. Each execution consumes the target.
 7. `Control+Option+Space` toggles the floating window. `Control+Option+.` stops local work, revokes sharing and requests remote cancellation where available.
 
+## Local MiniCPM-o assistant on macOS
+
+Choose **MiniCPM-o · 本机视觉** in Settings → 实时语音引擎. Enable checkbox proposals if needed. Start the live session, point at a window and ask about the screen or type a request such as `依次勾选华南、华东、西南`. Typed requests stay bound to this local session even if it ends while you are sending. Replies are text. The separate Comni mode still handles voice playback.
+
+Check the window and the ordered list before granting any input. A plan contains up to eight distinct, readable checkboxes. Already checked items are skipped. A recommendation must match accessible static text in that window. Each step is verified against the native state before the next one starts.
+
+Requires Node.js 22+, Screen Recording, and a separate [local model installation](docs/verification.md#本机视觉助手与跨应用实测). Selection also needs Accessibility. If on-device speech recognition is unavailable, type instead. The connector launches its own offline `llama-server` on a random loopback port and closes it on hangup.
+
 ## Multi-step live assistance on macOS
 
 Enable click and typing proposals in Settings → Live voice engine. Try asking the model to filter a table to South China and sort by sales in descending order. By default you confirm each step in the window. After execution, the model receives a result and a refreshed picture when available. An accepted action still needs its effect checked. Speaking up or switching displays invalidates a pending proposal. An input already handed to the system cannot be undone.
@@ -36,7 +44,7 @@ Enable click and typing proposals in Settings → Live voice engine. Try asking 
 - **我来接管 (Take over)** pauses new model actions and delegations. The call, screen sharing and an existing Agent task continue. 恢复单步 returns to individual approval after a fresh observation. Global stop also ends the call and requests cancellation of current work.
 - **Background delegation** lets one bound Agent work while the live model continues using desktop tools. Only status is shared by default. You can opt in to sending the first 500 characters of a successful reply. Replies to manual submissions and earlier calls are excluded.
 
-The panel shows frames sent, duplicates skipped and local P95 timings for capture and execution with refresh over the last 64 samples. These timings exclude user review and cloud inference.
+ScreenCaptureKit supplies changed frames at up to 4 fps with a single pending frame. Snapshots take over if the stream fails. Actions always get a fresh capture. The panel shows frames sent, duplicates skipped and local P95 timings for capture and execution with refresh over the last 64 samples. These timings exclude user review and cloud inference.
 
 ## Local controls without an agent
 
@@ -80,6 +88,7 @@ The [verification matrix](docs/verification.md) distinguishes live protocol test
 
 - `make build` compiles the debug executable. `make app` creates the locally signed `target/release/bundle/macos/OpenSkydive.app`. On Windows, run `cargo tauri build --bundles nsis` in `app/`.
 - `make test` runs offline Rust and Node tests. `make test-live` runs a real isolated DSH host with a synthetic model and two conversations.
+- On macOS, `make eval-video` checks an in-memory display frame. `make eval-local` exercises the production local provider against an AppKit window. `make eval-apps` uses a disposable CSV and a fresh Chrome profile to exercise Finder, Numbers and Chrome. See [verification](docs/verification.md) for permissions and measured scope.
 - On macOS, `make eval-desktop` runs a scripted baseline against a disposable AppKit window. `make eval-model` uses a local MiniCPM-o 4.5 model to plan selections from the window image and available controls. Both require Swift, Accessibility and Screen Recording for the terminal. Only the fixture is captured. Reviews and audio are simulated. Keep the window visible. Use `EVAL_ROUNDS=3` to repeat the scenarios. JSON reports go to `target/evaluation/`. See the [setup and measurement details](docs/verification.md#原生窗口与本地模型评测).
 - `make format` formats Rust. `make check` validates sources, tests and the app signature.
 - [core](crates/core/) and [engine](crates/engine/) hold the product logic, [platform](crates/platform/) defines what each system must provide, [app](app/) is the window, and [protocol](protocol/) fixes the messages exchanged with [Integrations](Integrations/).

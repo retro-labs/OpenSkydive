@@ -83,6 +83,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSString",
     "NSValue",
 ] }
+dispatch2 = "0.3"
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "objc2", "CMTime", "CMSampleBuffer", "objc2-core-video"] }
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = [
     "std",
     "block2",
@@ -92,6 +94,8 @@ objc2-screen-capture-kit = { version = "0.3", default-features = false, features
     "SCScreenshotManager",
     "SCShareableContent",
     "SCStream",
+    "dispatch2",
+    "objc2-core-media",
 ] }
 objc2-speech = { version = "0.3", default-features = false, features = [
     "std",

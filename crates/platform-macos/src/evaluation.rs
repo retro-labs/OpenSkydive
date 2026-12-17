@@ -43,7 +43,7 @@ impl Pointer for Fixture {
     fn window(&self, at: Point) -> Result<WindowTree, Failure> {
         let mut tree = tree::fixture(self.pid, self.window, at)?;
         tree.controls
-            .retain(|node| node.selection && node.actions.contains(&DesktopAction::Click));
+            .retain(|node| node.role == "文本" || node.selection && node.actions.contains(&DesktopAction::Click));
         Ok(tree)
     }
     fn sample(&self, _: Option<Point>) -> Result<Box<dyn Target>, Failure> {
@@ -90,7 +90,7 @@ async fn onset(voice: &Fake) {
     for _ in 0..10 {
         sleep(Duration::from_millis(20)).await;
         if gate.feed(&samples, 48_000.) == Some(true) {
-            assert!(voice.sound(Sound::Voice(true)));
+            assert!(voice.sound(Sound::Voice(true)) || voice.hear(openskydive_platform::Heard::Voice(true)));
             return;
         }
     }
@@ -115,16 +115,20 @@ async fn trial(fixture: Fixture, port: u16, case: &Value) -> Value {
             voice: "R".into(),
         },
     );
+    let local = case["task"].is_string();
+    let read_only = case["readOnly"] == true;
     engine.command(Command::Realtime(Some(RealtimeAccess {
-        provider: Provider::Gemini,
+        provider: if local { Provider::Minicpm } else { Provider::Gemini },
         key: "local-evaluation".into(),
         model: case["id"].as_str().unwrap().into(),
         base_url: format!("http://127.0.0.1:{port}"),
-        acts: true,
-        share_controls: true,
+        acts: !read_only,
+        share_controls: !read_only,
         share_agent_reply: false,
     })));
     engine.command(Command::ToggleLive);
+    let mut answer = None;
+    let mut pending_turn = false;
     let mut approvals = 0;
     let mut reviewed = String::new();
     let mut started = None;
@@ -156,11 +160,26 @@ async fn trial(fixture: Fixture, port: u16, case: &Value) -> Value {
             continue;
         }
         if started.is_none() {
-            if desktop.controls != 6 {
+            if desktop.controls
+                != (if read_only {
+                    0
+                } else {
+                    case["controls"].as_u64().unwrap_or(6) as usize
+                })
+            {
                 break Some(format!("unexpected AX tree: {} controls", desktop.controls));
             }
             started = Some(Instant::now());
-            assert!(voice.sound(Sound::Samples(vec![0; 1600])));
+            if local {
+                let session = view.realtime.as_ref().unwrap().local_session.unwrap();
+                assert!(
+                    engine
+                        .submit_local(session, case["task"].as_str().unwrap().to_string())
+                        .await
+                );
+            } else {
+                assert!(voice.sound(Sound::Samples(vec![0; 1600])));
+            }
         }
         if desktop.stats.steps > last_step {
             last_step = desktop.stats.steps;
@@ -197,10 +216,27 @@ async fn trial(fixture: Fixture, port: u16, case: &Value) -> Value {
             && (case["interrupt"] == "speech" || desktop.paused)
         {
             cancel_us = Some(at.elapsed().as_micros() as u64);
-            if case["interrupt"] == "active" {
+            if !local && case["interrupt"] == "active" {
                 // The adapter sends the next planned proposal only after takeover.
                 assert!(voice.sound(Sound::Samples(vec![0; 1600])));
             }
+        }
+        if local {
+            let pending = view.realtime.as_ref().unwrap().local_pending;
+            if cancel_us.is_some() {
+                break None;
+            }
+            if pending_turn && !pending {
+                if read_only {
+                    answer = Some(view.status);
+                    break None;
+                }
+                if view.status.starts_with("已核验 ") {
+                    break None;
+                }
+                break Some(view.status);
+            }
+            pending_turn = pending;
         }
         if view.status == "评测结束" {
             break None;
@@ -209,7 +245,7 @@ async fn trial(fixture: Fixture, port: u16, case: &Value) -> Value {
     let elapsed = started.map(|at| at.elapsed().as_millis() as u64);
     engine.command(Command::Shutdown);
     while views.recv().await.is_some() {}
-    json!({"id":case["id"], "stats":stats, "approvals":approvals, "nativeStatus":native_status,
+    json!({"id":case["id"], "answer":answer, "stats":stats, "approvals":approvals, "nativeStatus":native_status,
         "paused":paused, "cancelUs":cancel_us, "elapsedMs":elapsed, "error":error})
 }
 
@@ -253,7 +289,31 @@ async fn desktop() {
         assert_eq!(clean["events"], json!([]));
         assert_eq!(clean["selected"], json!([]));
         fixture.window = clean["window"].as_u64().unwrap() as u32;
-        sleep(Duration::from_millis(120)).await;
+        // A window number may be assigned before the visible AX hierarchy is hittable.
+        // Wait before timing; never retry or relax a failed native action.
+        timeout(Duration::from_secs(6), async {
+            let mut stable = 0;
+            while stable < 2 {
+                sleep(Duration::from_millis(120)).await;
+                let ready = fixture.window(fixture.position().unwrap()).is_ok_and(|tree| {
+                    tree.controls
+                        .iter()
+                        .filter(|c| c.checked == Some(false))
+                        .filter(|c| {
+                            let p = c.target.point();
+                            crate::ax::Element::at(objc2_core_foundation::CGPoint::new(p.x, p.y)).is_some_and(|e| {
+                                e.pid() == Some(fixture.pid)
+                                    && e.string(crate::ax::ROLE).as_deref() == Some("AXCheckBox")
+                            })
+                        })
+                        .count()
+                        == 6
+                });
+                stable = if ready { stable + 1 } else { 0 };
+            }
+        })
+        .await
+        .expect("评测窗口未就绪或被遮挡");
         let mut row = timeout(Duration::from_secs(80), trial(fixture, port, &case))
             .await
             .expect("desktop trial timed out");
@@ -264,3 +324,6 @@ async fn desktop() {
     drop(input);
     timeout(Duration::from_secs(5), child.wait()).await.unwrap().unwrap();
 }
+
+#[cfg(test)]
+mod apps;

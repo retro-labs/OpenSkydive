@@ -217,7 +217,9 @@ impl Workspace {
     /// enough in silence, or sets a timer for then.
     fn weigh(&mut self) {
         let heard = interpret(self.ear.pending());
-        self.follow(&heard);
+        if !self.mini() {
+            self.follow(&heard);
+        }
         let (false, Some(since)) = (self.ear.speaking, self.ear.quiet_since) else {
             return;
         };
@@ -301,6 +303,7 @@ impl Workspace {
 
     fn decide(&mut self, heard: Utterance) {
         note(&mut self.trace, format_args!("settle {:?}", heard.spoken));
+        let task = self.mini().then(|| self.ear.pending().trim().to_owned());
         let ear = &mut self.ear;
         let about_wheel = ear.about_wheel || ear.rested.is_some_and(|at| at.elapsed() < RECENT);
         ear.consumed = ear.whole.len();
@@ -309,6 +312,14 @@ impl Workspace {
         ear.tag = 0;
         ear.acted = None;
         ear.about_wheel = false;
+        if let Some(text) = task {
+            if matches!(heard.spoken, Spoken::Stop) {
+                self.status = "已停止本机任务".into();
+            } else if !text.is_empty() {
+                self.local_task(&text);
+            }
+            return;
+        }
         if heard.withdraws {
             self.gate.reject();
         }

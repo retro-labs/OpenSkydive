@@ -93,6 +93,7 @@ impl Connector for Host {
 struct Exchange {
     /// Gone once the engine hung up.
     listener: Mutex<Option<Arc<Listener>>>,
+    tasks: Mutex<Vec<(String, String)>>,
     samples: AtomicUsize,
     credits: Mutex<Vec<(usize, bool)>>,
     frames: Mutex<Vec<Vec<u8>>>,
@@ -112,6 +113,9 @@ pub struct Receipt {
 }
 
 impl Line for Wire {
+    fn task(&self, turn: &str, text: &str) {
+        self.0.tasks.lock().unwrap().push((turn.into(), text.into()));
+    }
     fn audio(&self, samples: &[i16]) {
         self.0.samples.fetch_add(samples.len(), Ordering::Relaxed);
     }
@@ -223,6 +227,9 @@ impl Service {
         self.exchange.observations.lock().unwrap().last().cloned().unwrap()
     }
 
+    pub fn tasks(&self) -> Vec<(String, String)> {
+        self.exchange.tasks.lock().unwrap().clone()
+    }
     pub fn receipts(&self) -> Vec<Receipt> {
         self.exchange.receipts.lock().unwrap().clone()
     }

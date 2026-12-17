@@ -8,7 +8,9 @@ let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 250),
                       styleMask: [.titled], backing: .buffered, defer: false)
 window.title = "OpenSkydive · 地区筛选评测"
 window.collectionBehavior = [.stationary, .canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-window.center()
+// Keep the whole fixture away from status banners and the center of the active desktop.
+let visible = NSScreen.main!.visibleFrame
+window.setFrameOrigin(NSPoint(x: visible.minX + 48, y: visible.minY + 60))
 let content = window.contentView!
 let hint = NSTextField(labelWithString: "")
 hint.frame = NSRect(x: 30, y: 180, width: 420, height: 44)

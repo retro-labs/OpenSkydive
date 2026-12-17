@@ -13,6 +13,11 @@
 
 ### Added
 
+- An optional local MiniCPM-o screen assistant on macOS, with typed tasks, on-device transcription and a session-owned offline model process.
+- Ordered checkbox plans with independent evidence checks, visible progress, bounded review grants and native state verification. Speaking or taking over stops subsequent steps.
+- Event-driven macOS display capture using ScreenCaptureKit, with snapshot fallback and a fresh capture after each action.
+- Opt-in `eval-local`, `eval-video` and `eval-apps` targets. The cross-window evaluation uses a temporary Finder directory, a Numbers spreadsheet and an isolated Chrome profile.
+
 - Opt-in macOS desktop evaluation with a disposable AppKit window and either a reference script or local visual model. JSON reports compare actual clicks, final state, approvals, interruption latency, CPU time and sampled memory usage.
 - Optional live control sharing on macOS sends bounded changes to the actionable controls in the window under the pointer. Selection proposals can use native control IDs. Users can authorize up to three more distinct selections for 60 seconds and take over without closing the call.
 - Live models can run one background Agent task, query or await its result, and steer or queue work in a bound DSH session. The live panel reports local P95 timing and frame counts. Display changes and manual input wake idle capture. Slow control scans and congested real-time transports have bounded budgets.

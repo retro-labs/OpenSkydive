@@ -3,7 +3,7 @@
 APP := target/release/bundle/macos/OpenSkydive.app
 SCRIPTS := Integrations/*.mjs Integrations/dsh/*.mjs Tests/Integration/*.mjs Tests/Integration/fixtures/*.mjs app/ui/*.js
 
-.PHONY: build run test test-live eval-desktop eval-model dsh-web mcp-config format lint app check
+.PHONY: build run test test-live eval-desktop eval-model eval-local eval-apps eval-video dsh-web mcp-config format lint app check
 
 build:
 	cargo build -p openskydive
@@ -20,6 +20,15 @@ test-live:
 
 eval-desktop:
 	node Tests/Integration/evaluate.mjs
+
+eval-apps:
+	node Tests/Integration/real-apps.mjs
+
+eval-video:
+	cargo test --offline -p openskydive-platform-macos --lib capture::stream::tests::video -- --exact --ignored
+
+eval-local:
+	node Tests/Integration/evaluate.mjs --local
 
 eval-model:
 	node Tests/Integration/evaluate.mjs --model

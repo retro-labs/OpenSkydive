@@ -90,6 +90,8 @@ pub struct WindowTree {
 pub struct Control {
     /// Native selection control eligible for a user-limited sequence of clicks.
     pub selection: bool,
+    /// Only readable checkboxes. Never proxy field values to a model. Windows lacks live selection.
+    pub checked: Option<bool>,
     pub name: String,
     pub role: String,
     pub depth: usize,
@@ -103,7 +105,20 @@ pub struct Control {
 pub const TREE_LIMIT: usize = 512;
 pub const TREE_DEPTH: usize = 24;
 
+pub type VideoSink = Arc<dyn Fn(Result<Frame, Failure>) + Send + Sync>;
+pub type VideoStream = Box<dyn Send>;
+
 pub trait Pointer: Send + Sync {
+    /// One display, excluding this app. Drop to stop. Windows lacks live video and uses
+    /// its existing explicit screen-capture error. An unavailable stream permits snapshots.
+    fn stream(
+        &self,
+        _screen: Screen,
+        _edge: u32,
+        _sink: VideoSink,
+    ) -> BoxFuture<'static, Result<VideoStream, Failure>> {
+        Box::pin(async { Err("当前平台不支持连续屏幕视频".into()) })
+    }
     /// Cheap position only, no accessibility lookup or screen capture.
     fn position(&self) -> Result<Point, Failure>;
     /// Recheck the pointer display immediately before using a picture. Windows has no
@@ -177,6 +192,10 @@ pub trait Target: Send {
     /// Obtains a handle only; scanning and pointing must not read editable values.
     fn editor(&self) -> Option<Box<dyn Editor>> {
         None
+    }
+    /// Verify that a checkbox is still off immediately before pressing it.
+    fn select(&self, _permit: &Permit) -> Result<Performed, Failure> {
+        Err("此平台或控件不支持核验勾选".into())
     }
     /// Performs one action if the window, control identity, bounds and caption still match
     /// the sample and the control is not a password field. May block on the target application.

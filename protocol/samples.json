@@ -154,6 +154,10 @@
         "tools": [{ "name": "refresh", "description": "刷新页面" }]
       }
     },
+    { "valid": true, "value": { "id": "r7", "method": "realtime", "session": "s4", "provider": "minicpm", "key": "", "rate": 16000, "instructions": "你是屏幕助手", "tools": [] } },
+    { "valid": false, "value": { "id": "r7", "method": "realtime", "session": "s4", "provider": "minicpm", "key": "", "baseUrl": "https://example.invalid", "rate": 16000, "instructions": "x", "tools": [] } },
+    { "valid": true, "value": { "method": "task", "session": "s4", "turn": "t12", "text": "勾选华南" } },
+    { "valid": false, "value": { "method": "task", "session": "s4", "text": "勾选华南" } },
     { "valid": true, "value": { "method": "audio", "session": "s1", "data": "AAA=" } },
     { "valid": true, "value": { "method": "frame", "session": "s1", "data": "QQ==", "observation": "1.0.2" } },
     { "valid": false, "value": { "method": "frame", "session": "s1", "data": "QQ==" } },
@@ -180,12 +184,17 @@
   "realtimeEvent": [
     { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "heard", "text": "向下滚动" } },
     { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "reply", "text": "好的" } },
+    { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "localReply", "turn": "t12", "text": "已核验" } },
+    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "localReply", "text": "已核验" } },
     {
       "valid": true,
       "value": { "event": "realtime", "session": "s1", "kind": "call", "call": "c1", "name": "scroll", "arguments": { "direction": "down" } }
     },
     { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "call", "call": "c2", "name": "propose", "arguments": { "observation": "1.0.1", "x": 500, "y": 300, "action": "click" } } },
     { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "call", "call": "pick", "name": "propose", "arguments": { "observation": "1.0.3", "control": "c2", "action": "click" } } },
+    { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "call", "call": "t12-select", "name": "select", "arguments": { "observation": "1.0.3", "controls": ["c2", "c5"] } } },
+    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "call", "call": "bad", "name": "select", "arguments": { "observation": "1.0.3", "controls": ["c2", "c2"] } } },
+    { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "call", "call": "bad", "name": "select", "arguments": { "observation": "1.0.3", "controls": [] } } },
     { "valid": true, "value": { "event": "realtime", "session": "s1", "kind": "call", "call": "job", "name": "agent_status", "arguments": { "job": "job-1", "wait": true } } },
     { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "call", "call": "pick", "name": "propose", "arguments": { "observation": "1.0.3", "control": "c2", "x": 5, "y": 4, "action": "click" } } },
     { "valid": false, "value": { "event": "realtime", "session": "s1", "kind": "call", "call": "job", "name": "agent_status", "arguments": {} } },

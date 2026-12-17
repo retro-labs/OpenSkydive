@@ -1,22 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // macOS-only, local, opt-in. No credentials, installed agents, microphone or other windows.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { randomInt } from 'node:crypto'
 import { once } from 'node:events'
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { files, loadModel } from '../../Integrations/minicpm.mjs'
 import { listen } from './fixtures/ws-server.mjs'
 import { cases, exercise, grade } from './fixtures/desktop-eval.mjs'
 
 if (process.platform !== 'darwin') throw Error('原生桌面评测仅支持 macOS')
 const model = process.argv.includes('--model')
+const local = process.argv.includes('--local')
 const rounds = Number(process.env.EVAL_ROUNDS ?? 1)
 if (!Number.isInteger(rounds) || rounds < 1 || rounds > 30) throw Error('EVAL_ROUNDS must be 1–30')
-const scenarios = Array.from({ length: rounds }, (_, round) => cases.map(c => ({ ...c, id: `${c.id}-${round + 1}` }))).flat()
+const scenarios = Array.from({ length: rounds }, (_, round) => {
+  const batch = cases.map(c => ({ ...c, id: `${c.id}-${round + 1}` }))
+  if (local) {
+    const digits = String(randomInt(1000, 10000))
+    batch.push({ id: `screen-${round + 1}`, hint: `编号  ${digits}`, task: '窗口上方标题里的四位数字是什么？请只回答数字。', digits, expected: [] })
+  }
+  return batch
+}).flat()
 const dir = await mkdtemp(join(tmpdir(), 'openskydive-eval-'))
 const fixture = join(dir, 'Selection')
-const mode = model ? 'model' : 'reference'
+const mode = local ? 'local' : model ? 'model' : 'reference'
 const versions = { macOS: execFileSync('sw_vers', ['-productVersion'], { encoding: 'utf8' }).trim(), node: process.version }
 const children = new Set()
 function run(file, args, extra) {
@@ -25,39 +35,33 @@ function run(file, args, extra) {
   child.once('close', () => children.delete(child))
   return child
 }
+const lifetime = new AbortController()
 async function stop() {
+  lifetime.abort()
   for (const child of children) child.kill()
   await rm(dir, { force: true, recursive: true })
 }
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, async () => { await stop(); process.exit(1) })
 
 let modelPid, testPid, timer
-async function loadModel() {
-  const weights = join(homedir(), 'Models/MiniCPM-o-4_5-gguf')
-  const binary = process.env.EVAL_SERVER ?? '/Applications/Ollama.app/Contents/Resources/llama-server'
-  const gguf = process.env.EVAL_GGUF ?? join(weights, 'MiniCPM-o-4_5-Q4_K_M.gguf')
-  const vision = process.env.EVAL_VISION ?? join(weights, 'vision/MiniCPM-o-4_5-vision-F16.gguf')
-  await Promise.all([binary, gguf, vision].map(path => access(path)))
-  versions.model = basename(gguf)
-  versions.projector = basename(vision)
-  const info = spawnSync(binary, ['--version'], { encoding: 'utf8' })
+async function prepareModel() {
+  const paths = files()
+  if (model) {
+    paths.binary = process.env.EVAL_SERVER ?? paths.binary
+    paths.gguf = process.env.EVAL_GGUF ?? paths.gguf
+    paths.vision = process.env.EVAL_VISION ?? paths.vision
+  }
+  await Promise.all(Object.values(paths).map(path => access(path)))
+  versions.model = basename(paths.gguf)
+  versions.projector = basename(paths.vision)
+  const info = spawnSync(paths.binary, ['--version'], { encoding: 'utf8' })
   if (info.error) throw info.error
   const version = (info.stdout + info.stderr).trim()
   versions.server = version.split('\n').find(line => line.includes('version:')) ?? version.slice(0, 120)
-  const child = run(binary, ['--offline', '--host', '127.0.0.1', '--port', '0', '--no-webui', '--parallel', '1',
-    '-c', '4096', '-m', gguf, '--mmproj', vision, '--chat-template', 'chatml'], { stdio: ['ignore', 'ignore', 'pipe'] })
-  modelPid = child.pid
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(Error('local model startup timeout')), 90000)
-    const fail = error => { clearTimeout(timeout); reject(error) }
-    child.once('error', fail)
-    child.once('exit', () => fail(Error('local model exited before listening')))
-    createInterface({ input: child.stderr }).on('line', line => {
-      const port = line.match(/listening on http:\/\/127\.0\.0\.1:(\d+)/)?.[1]
-      if (port) { clearTimeout(timeout); resolve(Number(port)) }
-      if (/failed|error|abort/i.test(line)) console.error(line.slice(0, 240))
-    })
-  })
+  if (local) return // The production connector owns its model process.
+  const service = await loadModel(paths, lifetime.signal, () => { process.exitCode = 1 })
+  modelPid = service.pid
+  return service.port
 }
 
 // Sample the test process, its children (fixture and connector) and the model separately.
@@ -67,8 +71,9 @@ function sample() {
   const lines = execFileSync('ps', ['-axo', 'pid=,ppid=,rss=,time='], { encoding: 'utf8' }).trim().split('\n')
   const rows = lines.map(line => line.trim().split(/\s+/).map((v, i) => i === 3 ? v : Number(v)))
   const rss = { desktop: 0, model: 0 }
+  const direct = new Set(rows.filter(([, parent]) => parent === testPid).map(([pid]) => pid))
   for (const [pid, ppid, kb, time] of rows) {
-    const group = pid === modelPid ? 'model' : (pid === testPid || ppid === testPid) ? 'desktop' : null
+    const group = pid === modelPid || (local && direct.has(ppid)) ? 'model' : (pid === testPid || ppid === testPid) ? 'desktop' : null
     if (!group) continue
     rss[group] += kb
     const seconds = time.split(':').reduce((n, v) => n * 60 + Number(v), 0)
@@ -102,8 +107,21 @@ function receive(line) {
       process.exitCode = 1
       return
     }
-    Object.assign(row, runs.get(row.id) ?? { receipts: [], proposed: [], decisionsMs: [], error: 'missing session' })
-    row.failures = grade(scenario, row)
+    if (local) {
+      row.decisionsMs = []
+      row.failures = []
+      if (row.error) row.failures.push(row.error)
+      if (scenario.digits && row.answer?.match(/\d+/g)?.join('') !== scenario.digits) row.failures.push('screen answer')
+      if (JSON.stringify(row.actual.events) !== JSON.stringify(scenario.expected)) row.failures.push('click order')
+      if (JSON.stringify(row.actual.selected.toSorted()) !== JSON.stringify(scenario.expected.toSorted())) row.failures.push('final selection')
+      if (scenario.interrupt && (row.cancelUs == null || row.paused !== (scenario.interrupt !== 'speech'))) row.failures.push('interruption')
+      const approvals = scenario.grant ? 1 + Math.max(0, scenario.expected.length - 4) : scenario.expected.length
+      if (row.approvals !== approvals) row.failures.push('approvals')
+    } else {
+      Object.assign(row, runs.get(row.id) ?? { receipts: [], proposed: [], decisionsMs: [], error: 'missing session' })
+      row.failures = grade(scenario, row)
+    }
+    if (scenario.digits) row.expectedAnswer = scenario.digits
     row.expected = scenario.expected
     row.interrupt = scenario.interrupt
     results.push(row)
@@ -112,16 +130,16 @@ function receive(line) {
       row.cancelUs == null ? `${row.elapsedMs} ms` : `cancel ${row.cancelUs} µs`, row.failures.join(', '))
   } else if (line.trim()) console.log(line)
 }
-const server = await listen()
+const server = local ? null : await listen()
 try {
   execFileSync('swiftc', ['Tests/Integration/fixtures/Selection.swift', '-o', fixture], { stdio: 'inherit' })
-  const port = model ? await loadModel() : undefined
+  const port = model || local ? await prepareModel() : undefined
   console.log(mode, versions)
-  void (async () => { for (;;) void serve(await server.next(), port).catch(console.error) })()
-  const config = scenarios.map(({ id, grant, interrupt, hint = '请选择地区' }) => ({ id, grant, interrupt, hint }))
+  if (server) void (async () => { for (;;) void serve(await server.next(), port).catch(console.error) })()
+  const config = scenarios.map(({ id, grant, interrupt, hint = '请选择地区', task, digits }) => ({ id, grant, interrupt, hint, readOnly: !!digits, task: local ? task : undefined }))
   const child = run('cargo', ['test', '--offline', '-p', 'openskydive-platform-macos', '--lib', '--', '--exact',
     'evaluation::desktop', '--ignored', '--nocapture'], { env: { ...process.env, OSD_EVAL_FIXTURE: fixture,
-    OSD_EVAL_PORT: String(server.port), OSD_EVAL_CASES: JSON.stringify(config), OPENSKYDIVE_DIR: dir } })
+    OSD_EVAL_PORT: String(server?.port ?? 0), OSD_EVAL_CASES: JSON.stringify(config), OPENSKYDIVE_DIR: dir } })
   createInterface({ input: child.stdout }).on('line', receive)
   const [code] = await once(child, 'close')
   clearInterval(timer)
@@ -152,6 +170,6 @@ try {
   if (!summary.complete || passed(results) !== scenarios.length) process.exitCode = 1
 } finally {
   clearInterval(timer)
-  await server.close()
+  await server?.close()
   await stop()
 }

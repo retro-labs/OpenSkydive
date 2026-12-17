@@ -76,6 +76,15 @@ impl Pointer for Desktop {
         Ok(())
     }
 
+    fn stream(
+        &self,
+        screen: Screen,
+        edge: u32,
+        sink: openskydive_platform::VideoSink,
+    ) -> BoxFuture<'static, Result<openskydive_platform::VideoStream, Failure>> {
+        Box::pin(capture::open(screen, edge, sink))
+    }
+
     fn look(&self, edge: u32) -> BoxFuture<'static, Result<Frame, Failure>> {
         // Decided now, not when the future is first polled: the pointer is where it is at the call.
         let display = pointer_location().and_then(display_at);

@@ -15,6 +15,7 @@ struct Slot {
     data: LiveControl,
     bounds: Rect,
     selection: bool,
+    checked: Option<bool>,
     target: Option<Box<dyn Target>>,
 }
 
@@ -24,6 +25,7 @@ pub(super) struct Scene {
     scope: Option<u64>,
     pub(super) title: String,
     nodes: Vec<Slot>,
+    pub(super) headings: Vec<String>,
     pub(super) partial: bool,
     last: Option<(String, Vec<LiveControl>)>,
 }
@@ -63,7 +65,11 @@ impl Scene {
         let mut partial = tree.truncated;
         let mut nodes = Vec::new();
         let area = screen.area;
+        self.headings.clear();
         for control in tree.controls {
+            if control.role == "文本" && !control.name.is_empty() {
+                self.headings.push(control.name.clone());
+            }
             let actions: Vec<_> = control
                 .actions
                 .into_iter()
@@ -109,6 +115,7 @@ impl Scene {
                 data,
                 bounds: control.bounds,
                 selection: control.selection,
+                checked: control.checked,
                 target: Some(control.target),
             });
         }
@@ -169,6 +176,24 @@ impl Scene {
             .ok_or_else(|| "控件已失效或不支持此动作，请重新观察".into())
     }
 
+    pub(super) fn checkboxes(&self) -> Vec<openskydive_core::Choice> {
+        let ids = self.choices();
+        self.nodes
+            .iter()
+            .filter(|n| ids.contains(&n.data.id))
+            .filter_map(|n| {
+                Some(openskydive_core::Choice {
+                    id: n.data.id.clone(),
+                    name: n.data.name.clone(),
+                    checked: n.checked?,
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn published(&self, observation: &str) -> bool {
+        self.last.as_ref().is_some_and(|(obs, _)| obs == observation)
+    }
     pub(super) fn choices(&self) -> Vec<String> {
         if self.partial {
             return Vec::new();

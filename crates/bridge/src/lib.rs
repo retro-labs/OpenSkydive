@@ -99,6 +99,11 @@ struct Dial<'a> {
 #[derive(Serialize)]
 #[serde(tag = "method", rename_all = "lowercase")]
 enum Note<'a> {
+    Task {
+        session: &'a str,
+        turn: &'a str,
+        text: &'a str,
+    },
     /// Base64 of 16-bit little-endian mono samples.
     Audio {
         session: &'a str,
@@ -157,6 +162,7 @@ struct Incoming {
     label: Option<String>,
     session: Option<String>,
     kind: Option<String>,
+    turn: Option<String>,
     call: Option<String>,
     name: Option<String>,
     arguments: Option<serde_json::Value>,
@@ -199,6 +205,10 @@ fn said(event: Incoming) -> Option<Said> {
     Some(match event.kind?.as_str() {
         "heard" => Said::Heard(event.text?),
         "reply" => Said::Reply(event.text?),
+        "localReply" => Said::LocalReply {
+            turn: event.turn?,
+            text: event.text?,
+        },
         "playback" => {
             let bytes = STANDARD.decode(event.data?).ok()?;
             if bytes.is_empty() || !bytes.len().is_multiple_of(4) || bytes.len() > 24_000 * 4 {
@@ -337,7 +347,8 @@ impl Inner {
                 let _ = process.lines.send((line, None));
                 return;
             }
-            Note::Audio { session, .. }
+            Note::Task { session, .. }
+            | Note::Audio { session, .. }
             | Note::Frame { session, .. }
             | Note::Played { session, .. }
             | Note::Result { session, .. } => *session,
@@ -527,6 +538,13 @@ struct Wire {
 }
 
 impl Line for Wire {
+    fn task(&self, turn: &str, text: &str) {
+        self.inner.note(&Note::Task {
+            session: &self.session,
+            turn,
+            text,
+        });
+    }
     fn audio(&self, samples: &[i16]) {
         let bytes: Vec<u8> = samples.iter().flat_map(|sample| sample.to_le_bytes()).collect();
         self.inner.note(&Note::Audio {
@@ -832,7 +850,7 @@ mod tests {
         let request = Dial {
             session,
             provider,
-            key: "sample",
+            key: if provider == Provider::Minicpm { "" } else { "sample" },
             rate: provider.rate(),
             model,
             base_url: if model.is_empty() {
@@ -876,6 +894,12 @@ mod tests {
             dial("r1", "s1", Provider::Gemini, "", &[]),
             dial("r2", "s2", Provider::Openai, "gpt-realtime-2.1", &scroll),
             dial("r6", "s3", Provider::Gemini, "", &refresh),
+            dial("r7", "s4", Provider::Minicpm, "", &[]),
+            note(Note::Task {
+                session: "s4",
+                turn: "t12",
+                text: "勾选华南",
+            }),
             note(Note::Audio {
                 session: "s1",
                 data: "AAA=".into(),
@@ -963,6 +987,10 @@ mod tests {
             [
                 Said::Heard("向下滚动".into()),
                 Said::Reply("好的".into()),
+                Said::LocalReply {
+                    turn: "t12".into(),
+                    text: "已核验".into()
+                },
                 Said::Call {
                     id: "c1".into(),
                     name: "scroll".into(),
@@ -977,6 +1005,11 @@ mod tests {
                     id: "pick".into(),
                     name: "propose".into(),
                     arguments: json!({"observation":"1.0.3","control":"c2","action":"click"})
+                },
+                Said::Call {
+                    id: "t12-select".into(),
+                    name: "select".into(),
+                    arguments: json!({"observation":"1.0.3","controls":["c2","c5"]})
                 },
                 Said::Call {
                     id: "job".into(),

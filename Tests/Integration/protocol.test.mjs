@@ -22,6 +22,8 @@ const keywords = {
   maximum: (v, bound) => typeof v !== 'number' || v <= bound,
   minLength: (v, bound) => typeof v !== 'string' || [...v].length >= bound,
   maxLength: (v, bound) => typeof v !== 'string' || [...v].length <= bound,
+  minItems: (v, bound) => !Array.isArray(v) || v.length >= bound,
+  uniqueItems: (v, unique) => !unique || !Array.isArray(v) || new Set(v.map(item => JSON.stringify(item))).size === v.length,
   maxItems: (v, bound) => !Array.isArray(v) || v.length <= bound,
   pattern: (v, source) => typeof v !== 'string' || new RegExp(source).test(v),
   required: (v, names) => !types.object(v) || names.every(name => name in v),
