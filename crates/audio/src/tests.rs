@@ -72,9 +72,9 @@ fn continuous_resampling_preserves_duration_across_callbacks_and_ring_wrap() {
             for slice in output.chunks_mut(514) {
                 device.fill(slice, 2, rate, |v| v);
             }
-            for pair in output.chunks_exact(2) {
-                assert_eq!(pair[0], pair[1]);
-                frames += usize::from(pair[0] == 0.25);
+            for &[left, right] in output.as_chunks::<2>().0 {
+                assert_eq!(left, right);
+                frames += usize::from(left == 0.25);
             }
         }
         let mut end = vec![0.; rate / 2];

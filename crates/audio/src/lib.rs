@@ -134,7 +134,8 @@ fn pair(owner: mpsc::Sender<()>) -> (Input, Render) {
 
 impl Playback for Input {
     fn push(&mut self, pcm: &[u8], new_reply: bool) -> Result<(), Failure> {
-        let len = pcm.len() / 4;
+        let (samples, _) = pcm.as_chunks::<4>();
+        let len = samples.len();
         let now = Instant::now();
         let queued = WINDOW - self.queue.slots();
         if queued == 0 {
@@ -146,8 +147,8 @@ impl Playback for Input {
             .map_err(|_| Failure::from("语音播放缓冲区已满"))?;
         self.delay.arrive(now, len, new_reply, queued);
         self.counts.target_ms.store(self.delay.target, Ordering::Relaxed);
-        chunk.fill_from_iter(pcm.chunks_exact(4).enumerate().map(|(i, bytes)| Sample {
-            value: f32::from_le_bytes(bytes.try_into().unwrap()),
+        chunk.fill_from_iter(samples.iter().enumerate().map(|(i, &bytes)| Sample {
+            value: f32::from_le_bytes(bytes),
             first: new_reply && i == 0,
         }));
         self.written += len;
