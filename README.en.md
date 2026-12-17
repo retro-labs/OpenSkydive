@@ -44,9 +44,15 @@ OpenAI Skydive details come from the [OpenAI announcement](https://openai.com/in
 
 ## What it can do
 
-> **“Select South China, East China and Southwest China, in that order.”**
+> **Say one sentence. It finishes the task on your computer in several steps and shows you each step first.**
 >
-> In this [macOS test case](Tests/Integration/fixtures/desktop-eval.mjs), MiniCPM-o reads the screen and proposes a plan. Rust checks the names and order against your request. Once you approve, OpenSkydive skips checked boxes and reads the native state after each click. If the UI lags, it retries the read and stops if it cannot verify the change.
+> Say a window has a list of region checkboxes, and you ask: “Check South China, East China and Southwest China, in that order.”
+>
+> 1. The local model reads the screen and lists a plan: South China first, then East China, then Southwest China.
+> 2. Once you approve, it starts clicking and skips boxes that are already checked.
+> 3. After each click, it checks that the box is really checked. If not, it stops instead of clicking on.
+>
+> This is a [macOS test case](Tests/Integration/fixtures/desktop-eval.mjs) that runs fully offline.
 
 - **See the screen and act with a local model.** On macOS, [MiniCPM-o](docs/usage.en.md#local-vision) answers questions about your screen. Enable actions to plan up to eight checkbox selections. Approve each step or grant up to three additional selections for a limited time.
 - **Control windows without a model.** [Local controls](docs/usage.en.md#local-controls) inspect one window through the accessibility API, with no screenshots and no model. On macOS you can issue Mandarin voice commands and correct yourself mid-sentence.
