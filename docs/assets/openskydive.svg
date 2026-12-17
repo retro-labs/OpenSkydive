@@ -1,0 +1,76 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 300" width="1280" height="300" role="img" aria-labelledby="title desc">
+  <title id="title">OpenSkydive</title>
+  <desc id="desc">Voice, vision and control. A voice waveform leads to a desktop window where a pointer selects a checkbox.</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".25">
+      <stop stop-color="#09162f"/>
+      <stop offset=".55" stop-color="#102656"/>
+      <stop offset="1" stop-color="#0b1b3e"/>
+    </linearGradient>
+    <linearGradient id="fade">
+      <stop stop-color="white" stop-opacity="0"/>
+      <stop offset=".34" stop-color="white"/>
+    </linearGradient>
+    <mask id="gridFade"><rect x="600" width="680" height="300" fill="url(#fade)"/></mask>
+    <radialGradient id="halo">
+      <stop stop-color="#286dff" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#286dff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tile" x2=".72" y2="1">
+      <stop stop-color="#479eff"/>
+      <stop offset="1" stop-color="#1853da"/>
+    </linearGradient>
+    <linearGradient id="window" x2=".78" y2="1">
+      <stop stop-color="#244884"/>
+      <stop offset="1" stop-color="#10254c"/>
+    </linearGradient>
+    <linearGradient id="wave" x2="1" y2="0">
+      <stop stop-color="#538aff" stop-opacity=".2"/>
+      <stop offset=".45" stop-color="#60deff"/>
+      <stop offset="1" stop-color="#76ffda"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#87bdff" stroke-opacity=".15"/>
+    </pattern>
+    <clipPath id="bounds"><rect width="1280" height="300" rx="22"/></clipPath>
+  </defs>
+  <g clip-path="url(#bounds)">
+    <rect width="1280" height="300" fill="url(#sky)"/>
+    <ellipse cx="967" cy="150" rx="394" ry="320" fill="url(#halo)" opacity=".77"/>
+    <rect x="600" width="680" height="300" fill="url(#grid)" mask="url(#gridFade)"/>
+    <g fill="none" stroke="#79bcff" stroke-opacity=".23">
+      <circle cx="997" cy="152" r="196"/>
+      <circle cx="997" cy="152" r="211" stroke-dasharray="1 8" stroke-width="4"/>
+      <circle cx="997" cy="152" r="279"/>
+      <path d="M698 64h12m-6-6v12m473 154h14m-7-7v14M794 256h12m-6-6v12m410-198h12m-6-6v12" stroke-opacity=".85" stroke-width="2"/>
+    </g>
+    <!-- The same pointer mark as the app and DSH plugin. -->
+    <g transform="translate(72 80) scale(1.5)">
+      <rect width="64" height="64" rx="15" fill="url(#tile)" stroke="#99d3ff" stroke-opacity=".65"/>
+      <path fill="#fff" d="M9 15l45 7-24 31-2-21zm11 6 12 8 12-5zm13 13 1 7 9-12z" fill-rule="evenodd"/>
+    </g>
+    <text x="193" y="152" textLength="427" lengthAdjust="spacingAndGlyphs" fill="#f4f9ff" font-family="Inter, Helvetica Neue, Arial, sans-serif" font-size="74" font-weight="700" letter-spacing="-2.4">OpenSkydive</text>
+    <text x="75" y="219" font-family="Menlo, Consolas, monospace" font-size="20" font-weight="600" letter-spacing="4" fill="#b8d5ff">VOICE<tspan fill="#6efada">  /  </tspan>VISION<tspan fill="#6efada">  /  </tspan>CONTROL</text>
+    <!-- A speech signal enters the selection under review. -->
+    <g fill="none" stroke-linecap="round">
+      <path stroke="url(#wave)" stroke-width="5" d="M657 152v2m10-6v10m10-14v18m10-25v32m10-18v4m10-13v22m10-34v46m10-62v78m10-91v104m10-84v64m10-47v30m10-21v12m10-24v36m10-50v64m10-54v44m10-31v18m10-12v6m10-9v12"/>
+      <path d="M838 153h61" stroke="#76ffda" stroke-width="2.5" stroke-dasharray="2 6"/>
+    </g>
+    <rect x="881" y="64" width="261" height="201" rx="20" fill="#081f49" opacity=".48"/>
+    <rect x="868" y="46" width="262" height="201" rx="18" fill="url(#window)" stroke="#91c4ff" stroke-width="2"/>
+    <path d="M869 84h260" stroke="#80acfb" stroke-opacity=".5"/>
+    <g fill="#9fcaff"><circle cx="890" cy="66" r="4"/><circle cx="905" cy="66" r="4"/><circle cx="920" cy="66" r="4"/></g>
+    <g fill="#7aefda"><rect x="894" y="102" width="22" height="22" rx="6"/><rect x="894" y="203" width="22" height="22" rx="6"/></g>
+    <path d="m899 113 4 4 8-9m-12 106 4 4 8-9" stroke="#12355d" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <path d="M936 113h91m-91 101h125" fill="none" stroke="#90b6ea" stroke-width="8" stroke-linecap="round"/>
+    <rect x="848" y="135" width="303" height="57" rx="14" fill="#143a68" stroke="#76ffda" stroke-width="2"/>
+    <rect x="877" y="152" width="23" height="23" rx="6" fill="none" stroke="#79ffdc" stroke-width="3"/>
+    <path d="M922 164h118" stroke="#d5fff8" stroke-width="9" stroke-linecap="round"/>
+    <g transform="translate(1090 165)">
+      <circle r="39" fill="#71f4ff" fill-opacity=".10" stroke="#a3fff4" stroke-opacity=".4"/>
+      <circle r="26" fill="#71f4ff" fill-opacity=".16" stroke="#a3fff4" stroke-opacity=".75"/>
+      <path d="m0 0 16 69 13-25 19 29 12-8-19-29 28-2Z" fill="#fff" stroke="#0d2658" stroke-width="4" stroke-linejoin="round"/>
+    </g>
+  </g>
+</svg>

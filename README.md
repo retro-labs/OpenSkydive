@@ -1,120 +1,77 @@
-# OpenSkydive
+<h1 align="center">
+  <img src="docs/assets/openskydive.svg" width="100%" alt="OpenSkydive">
+</h1>
 
-**简体中文** · [English](README.en.md) · [接入指南](docs/integrations.md) · [架构](docs/architecture.md) · [贡献指南](CONTRIBUTING.md)
+<p align="center">
+  <strong>指向一个控件，说出你想做的事。</strong><br>
+  OpenSkydive 是一款开源桌面 AI 助手。用本机模型或已有的 Agent 操作窗口，逐步确认，随时接管。
+</p>
 
-在 macOS 或 Windows 上指向一个控件，用文字或听写告诉 Agent 你想做什么。你可以让它圈出位置，也可以逐步审核它建议的点击、文字输入和滚动。OpenSkydive 可以连接已有的 DeepSeek Harness 宿主会话、创建单独的 ACP 会话，或把桌面工具提供给支持 MCP 的客户端。
+<p align="center">
+  <a href="https://github.com/retro-labs/OpenSkydive/actions/workflows/ci.yml"><img src="https://github.com/retro-labs/OpenSkydive/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.90%2B-c16e50?logo=rust&amp;logoColor=white" alt="Rust 1.90+"></a>
+  <a href="app/src-tauri/Cargo.toml"><img src="https://img.shields.io/badge/Tauri-2-137e91?logo=tauri&amp;logoColor=24c8db" alt="Tauri 2"></a>
+  <a href="Integrations/"><img src="https://img.shields.io/badge/Node.js-22%2B-358353?logo=nodedotjs&amp;logoColor=83d398" alt="Node.js 22+"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-375ab3" alt="GPL-3.0-only"></a>
+</p>
 
-**0.3.0 开发版**。默认进入本地回显，截图、MCP 共享、输入操作均默认关闭。首次跑通建议用本地演示和隔离的 DSH 测试。客户端账号、系统授权与验证范围见[实测记录](docs/verification.md)。
+<p align="center">
+  <strong>简体中文</strong> · <a href="README.en.md">English</a>　｜　<a href="#快速开始">快速开始</a> · <a href="docs/usage.md">使用指南</a> · <a href="docs/architecture.md">架构</a> · <a href="docs/integrations.md">接入指南</a> · <a href="#实测记录">实测记录</a>
+</p>
 
-**Windows 版尚未在真机上运行过。** 代码已通过 Windows 目标的类型检查，取点、操作、截图和文字识别的实际行为待验证，听写暂不支持。
+> **「依次勾选华南、华东、西南，顺序不能改变。」**
+>
+> 在这项 [macOS 实测](Tests/Integration/fixtures/desktop-eval.mjs)中，本机 MiniCPM-o 读屏并提出计划，Rust 引擎核对名称和顺序。你确认后，助手跳过已选项，每次点击后都读取控件状态。界面更新慢时，它只重读，不重复点击，核验失败就停下。
+
+## 核心技术栈
+
+| 技术 | 在 OpenSkydive 中的职责 |
+| --- | --- |
+| **Rust 2024 · Tokio** | [核心状态机](crates/core/)管理会话、操作授权和选择计划。[引擎](crates/engine/)按顺序处理事件，丢弃已停止或已替换请求的迟到结果。 |
+| **Tauri 2 · JavaScript** | [桌面应用](app/)提供全局快捷键、透明标注层和操作预览。[界面](app/ui/)直接加载静态文件，无需前端打包。 |
+| **原生桌面 API** | [macOS](crates/platform-macos/) 使用 Accessibility、ScreenCaptureKit、Vision 和 Speech。[Windows](crates/platform-windows/) 使用 UI Automation、GDI 和 Windows OCR。原生句柄留在[平台层](crates/platform/)。 |
+| **MiniCPM-o 4.5 · GGUF** | [本机视觉连接器](Integrations/minicpm.mjs)为每次会话启动独立的 `llama-server`，只监听本机回环地址。屏幕问答和勾选规划可离线运行。 |
+| **Node.js · JSON Schema** | [连接器](Integrations/)通过[进程桥](crates/bridge/)与 Rust 逐行交换 JSON。两侧测试共用[协议样例](protocol/samples.json)，覆盖会话绑定、桌面意图与回执。 |
 
 ## 快速开始
 
-应用目标为 macOS 14+ 和 Windows 10 及以上。源码构建需要 Rust 1.90+ 和 [Tauri CLI](https://v2.tauri.app/reference/cli/) 2（`cargo install tauri-cli --version "^2" --locked`）。连接真实客户端和运行完整测试需要 Node.js 22+，免安装 npm 依赖。
+**0.3.0 开发版** · 建议从 macOS 14+ 开始。需要 Rust 1.90+ 和 [Tauri CLI 2](https://v2.tauri.app/reference/cli/)。使用连接器或运行完整测试还需要 Node.js 22+，无需 `npm install`。
 
 ```sh
-make run                          # macOS：打包并打开应用
-cargo run -p openskydive          # Windows，或在 macOS 上不打包直接运行
+git clone https://github.com/retro-labs/OpenSkydive.git
+cd OpenSkydive
+cargo install tauri-cli --version "^2" --locked
+make run
 ```
 
-macOS 上的听写和系统授权需要打包后的应用。Windows 快捷键把下文的 `⌃⌥` 换成 `Ctrl+Alt`。
+**先试本地回显。** 输入「按成交额排序」，按回车，3 秒内再提交「只看华东区」。只会回显第二句。按 `Esc` 停止。演示无需账号、模型或系统授权，截图、MCP 共享和桌面输入默认关闭。
 
-1. 在本地演示中输入「按成交额排序」，按 Return。3 秒内再提交「只看华东区」，只会回显第二句。按 Esc 可停止。
-2. 把指针放到另一个应用的控件上，按 `⌃⌥P`。橙色圆圈标明取点位置，窗口显示绑定的控件或屏幕坐标。
-3. 需要语音时按 `⌃⌥R`。再次按下结束听写，检查草稿再发送。可在右上角菜单选择普通话或英语。没有可用麦克风时，草稿仍可编辑。连接麦克风并在「系统设置 → 声音 → 输入」中选中它，再按 `⌃⌥R` 即可重试。
-4. 点击「连接 Agent」，选择接入方式。开启「局部截图和文字识别」后，新取点可预览局部图像和 OCR。发送前检查「附带目标描述」和「含截图」。
-5. 想边说边操作时点「实时语音」（仅 macOS）。麦克风保持开启。把指针放在要滚动的窗口上说「向下滚动」，页面会一直滚到你说「停」。「快一点」「慢一点」调速，「往上翻一点」「往下翻一页」滚一小段，「不对」或「不要向下」这类否定会取消。话没说完就开始动，一有人声会先停住，等听清再继续。滚动需要辅助功能权限，不需要先取点。没有东西在滚动时，说「停」停止当前请求。说「发送」提交草稿，其他内容进入草稿。
-6. 实时语音默认只用本机口令，不联网。想让它听懂口令以外的话、看着屏幕回答，可在「设置 → 实时语音引擎」里选 Gemini Live 或 OpenAI Realtime 并填入自己的 API 密钥。选定后「实时语音」按钮会写明服务名，开启期间麦克风的声音和指针所在显示器的画面持续发送给该服务，窗口底部有红字提示，结束实时语音即停止发送。它可以滚动、在屏幕上圈出位置、把任务交给已连接的 Agent。勾选允许后还能提出点击和输入，默认逐步确认。密钥只保留到退出应用。这条路径还没有连过真实服务，见[验证记录](docs/verification.md)。
-7. 想让 Agent 操作时，取点后打开「单步操作」。只有点击「确认执行一次」才会发出这一步，随后需要重新取点。也可用「预览一步」直接试用。
+**再试一个真实控件。** 把指针移到另一个窗口，按 `⌃⌥K` 读取控件。输入 `点击保存`，按回车预览，检查高亮目标。只有手动确认才会执行。macOS 需要辅助功能权限。`⌃⌥.` 可全局停止并撤销共享。[查看快捷键](docs/usage.md#快捷键)
 
-### 本机视觉助手 MiniCPM-o（macOS）
+**Windows 10+** 可在仓库根目录运行 `cargo run -p openskydive`，快捷键使用 `Ctrl+Alt`。Windows 目标已通过类型检查，尚未在真实桌面验证，听写和本机视觉操作暂不可用。[平台差异](docs/architecture.md#两个系统的差异)
 
-1. 在「设置 → 实时语音引擎」选择「MiniCPM-o · 本机视觉」，需要操作时勾选「让本机模型读取控件并提出勾选计划」。默认只回答屏幕问题。
-2. 点「实时 · MiniCPM-o」，等本地模型就绪。将指针放在目标窗口，问「这张表里有哪些列？」或输入「依次勾选华南、华东、西南」并按回车。系统语音识别不可用时仍可键入。键入的本机任务绑定当前通话，断线后保留未送出的草稿。
-3. 检查窗口、顺序和目标，逐步确认或批准有限连续选择。每份计划最多 8 个名称唯一且状态可读的复选框。已选项会跳过。推荐项需要同一窗口的可访问静态标题佐证。只有全部状态核验通过才显示完成。
+## 选择工作方式
 
-本机模式需要 Node.js 22+、屏幕录制权限，以及 [本地模型文件](docs/verification.md#本机视觉助手与跨应用实测)。勾选需要辅助功能权限。模型和 `llama-server` 需另行安装。启动后只连接专用的 `127.0.0.1` 随机端口，结束后关闭这一进程。回答显示为文字。「视频双工」仍使用独立的 Comni 服务。
+- **只在本机操作**　[本机操控](docs/usage.md#本机操控)直接读取窗口控件，不需要截图或模型。macOS 支持普通话指令，例如「点击保存，不对，点击取消」。
+- **让模型看屏幕**　macOS 可用 [MiniCPM-o](docs/usage.md#本机视觉助手)回答问题，开启操作后可规划最多 8 个复选框。默认逐步确认，也可限时允许再选最多 3 项。模型需[另行安装](docs/verification.md#本机视觉助手与跨应用实测)。
+- **接入已有工作流**　[DeepSeek Harness](Integrations/dsh/) 可绑定原会话，支持改口和排队。[ACP](Integrations/acp.mjs) 创建独立会话，[MCP](Integrations/mcp.mjs) 只共享你选定的目标。[WorkBuddy](Integrations/workbuddy.mjs) 通过本地助理渠道收发文字。[各连接方式如何停止](docs/usage.md#连接方式)
+- **边看边说**　macOS 的 [Comni 视频双工](docs/usage.md#视频双工)支持本机语音对话，无法操作桌面。选择并开启 [Gemini Live 或 OpenAI Realtime](docs/usage.md#实时语音) 后，麦克风和指针所在显示器的画面会发往所选服务。两条云端连接目前仅用本地协议替身验证。
 
-### 让实时模型接着做下一步（macOS）
+## 实测记录
 
-在「设置 → 实时语音引擎」勾选允许点击和输入。可以试着说「筛选华南区，再按成交额降序排列」。默认每一步都在窗口里确认。执行后，模型会收到操作结果。刷新成功时同时提供新画面，以便提出下一步。显示「控件已接受」时，效果还需要核对。等待确认时插话或切到另一块显示器，旧提议会失效。已经交给系统的动作无法撤销。
+2026 年 12 月 17 日 · Apple Silicon · 32 GiB · macOS 27.0.1 · MiniCPM-o 4.5 Q4_K_M
 
-- **按控件名称操作**。可在同一设置里开启控件共享，默认关闭。开启后会把指针下窗口最多 48 个可操作控件的名称、类型、位置和支持的动作提供给实时服务。需要屏幕录制和辅助功能权限。控件列表不含输入框的值，整屏截图仍可能显示这些内容。
-- **限时连续选择**。在同一窗口有多个可识别的复选框或单选按钮时，模型用控件编号提出选择后，可以照常单步确认，也可以允许再选最多 3 项。授权最长 60 秒，每项最多一次。普通按钮和文字输入始终逐步确认。插话、手动点击、滚动或按键都会结束这次授权。
-- **我来接管**。暂停模型发起的新桌面操作和任务，通话、画面传输及正在运行的 Agent 任务继续。点「恢复单步」后需要重新观察。要同时停止语音、共享和当前任务，请用全局停止。
-- **后台任务**。实时模型可把任务交给已连接的 Agent，同时继续协助操作桌面。一个通话同一时间只跟随一个后台任务。默认仅回传状态，可选择把成功回复的前 500 个字符发给实时服务。手工提交的任务和上一次通话的回复不会通过这条通道回传。
-
-实时桌面助手通过 ScreenCaptureKit 接收变化画面，最高每秒 4 帧，只缓存最新一帧。视频流不可用时自动改用截图。执行后总会单独刷新。窗口会显示采集方式、已发帧数、去重帧数和最近 64 次采集、执行与刷新的 P95 耗时。数据来自本机，不含云端推理或等待确认的时间。
-
-### 本机操控：不用 Agent 操作窗口
-
-将指针放在其他应用的窗口上，按 `⌃⌥K`（Windows 为 `Ctrl+Alt+K`），或打开「本机操控」点「3 秒后读取」再移过去。macOS 需要辅助功能权限。只读取这个窗口的可访问控件，不截图，默认不开麦，不把列表或指令发给 Agent。进入时清除助手原有的取点和 MCP 共享；请先结束正在进行的任务或语音。
-
-- 输入名称、角色（如 `按钮`）或 `#3` 查找。也可以输入 `点击保存`、`输入 #3 北京`、`向下滚动`、`上滚 #1`。编号只用于本次读取，并非筛选后的行号。只读控件只能高亮。
-- 多个匹配时用 ↑ ↓ 或点选一行。蓝色框和虚拟指针标出候选，不移动真实鼠标。点「跟随指针」后，移到窗口内的控件上，按 `⌃⌥P` 固定。也可以用下方动作按钮填写指令。
-- 在指令框按回车预览，确认窗口、目标和输入内容后，点「确认执行一次」或按 `Ctrl+回车`。按 Esc 清除本次读取和待审操作。停止不能撤回已经交给系统的动作。
-- 「输入」是插入，不是覆盖。macOS 上只能整框写入的单行输入框，普通输入只填空框。要替换已有文字，可用「把城市输入框改成上海」「把输入框的内容改成南京」。用「删除北京」仅在全文为「北京」时清空；「清空城市输入框」明确清空整框。操作前请看清目标与「确认替换」或「确认清空」。
-- 窗口内容不是实时刷新的。界面变化、读取满 90 秒或执行一步后请重新读取。显示「部分」时只搜索已读到的控件。若控件被遮挡，移开悬浮窗后重试。「控件已接受」不表示已经验证效果。
-
-#### 语音操控（macOS · 普通话）
-
-「语音操控」为灰色时，先把指针移到目标窗口按 `⌃⌥K`，或点「3 秒后读取」再移过去。**看到控件列表后**，点「语音操控」或按 `⌃⌥R`。提前按只会提示先读取，不会自动开麦。首次使用需要麦克风和语音识别权限。此处只用系统本机普通话识别，不受桌面助手听写语言和实时模型设置影响。识别不可用时仍可用文字。
-
-- 说「请帮我点击保存按钮」。说话时只预演，停声且转写稳定后才显示待审操作。多个匹配时接着说「第二个」（当前结果的第二项），或说「点击三号」（本次读取的 `#3`）。固定目标后可以说「点这个」。
-- 说「输入北京」或「在城市输入上海」，确认前的「改成南京」「追加南站」只改待输入的文字。重新读取后，「把输入框改成南京」或「改成南京」会预览整框替换。可在同一句里改口：「点击保存，不对，点击取消」。重新开口会撤销旧确认。「停」取消预演。普通对话只显示转写，不发送、不进入助手草稿。
-- 说「滚动窗口」（默认向下）或「把这个窗口往上滚一点」，核对方向和滚动区后，点「向下滚一次」「向上滚一次」或单独允许连续滚动。连续模式只控制所选滚动区，最长 15 秒，移动鼠标不会换目标。检测到人声先暂停，说「继续」「快一点」「慢一点」「向上滚动」可恢复或调整，说「停」结束。普通对话不会恢复滚动。所有操作都不能用语音确认。
-- 再按 `⌃⌥R` 关闭麦克风。手动改写指令会接管并结束语音。执行一步、结束连续滚动、重新读取、过期或退出页面都会结束语音。**紧急停止用 `⌃⌥.` 或窗口内的 Esc**，不要依赖识别结果。已交给系统的操作不能撤回。
-
-### 本机视频双工（macOS）
-
-在顶部选择「视频双工」。需要 Node.js 22+ 和已部署的 Comni（MiniCPM-o 4.5，网关仅监听 `127.0.0.1:8006`）。应用不附带模型。若服务未运行，「启动 Comni」会在终端打开 `~/.comni/local/start.command`，请仅在信任该脚本时使用。也可以自行启动服务并点刷新。加载期间可切回「桌面助手」，模型就绪后不会自动采集。
-
-点击「开始共享」，允许屏幕录制和麦克风。**指针所在的整个显示器**（不含本应用）和麦克风声音会持续送给本机服务，移动到另一台显示器会更换共享内容。建议戴耳机。可问「这页是什么颜色？」并在它回答时继续说话。预览是模型收到的间隔画面，不是视频播放器。模型不能操作电脑或调用 Agent。点击「结束共享」或按 `⌃⌥.` 停止；原实时语音设置保留，Comni 服务不会随通话退出。
-
-语音由系统音频设备播放。默认先缓冲约 400 毫秒，按返回节奏在 200–1200 毫秒之间调整。你开口打断时，已排队的回答会停播，屏幕和麦克风保持开启。人声检测依赖音量，外放或环境噪声可能误触发，建议戴耳机。若语音持续生成得比播放慢，缓冲无法消除所有停顿。诊断方法见[运行架构](docs/architecture.md#本机视频双工可选)。
-
-| 快捷键 | 功能 |
+| 复现命令 | 最近一次记录的结果 |
 | --- | --- |
-| `⌃⌥Space` | 显示或隐藏悬浮窗 |
-| `⌃⌥K` | 读取指针所在窗口，打开本机操控 |
-| `⌃⌥P` | 在本机操控中固定匹配的控件；在桌面助手中固定指针目标并标注，90 秒后失效 |
-| `⌃⌥R` | 桌面助手中切换听写；本机操控中切换普通话指令（仅 macOS） |
-| `⌃⌥.` | 全局停止，撤销共享与待执行动作，向支持的客户端请求取消 |
-| `Esc` | 在主窗口中停止 |
+| `make check` | **156** 项 Rust 测试、**94** 项 Node.js 测试通过。另有 8 项需额外环境，默认跳过。应用通过打包和签名校验。 |
+| `make test-live` | 真实 DSH 宿主搭配离线模型，两个会话互不串话。取消时移除 2 条待处理消息，剩余 0 条。 |
+| `make eval-local` | **8/8** 项任务、**3/3** 项中断通过。任务耗时中位数 **3.09 秒**，P95 **5.25 秒**。 |
+| `make eval-apps` | 脚本通过 Finder 和 Numbers 读取测试数据。本机模型在 Chrome 表单中选中对应的 `WEST`，共确认 1 次。默认复现时方向随机。 |
 
-## 连接方式
+本机评测包含 7 项表单任务和 1 项读屏问答，脚本模拟确认与人声打断。计时从首帧就绪开始，不含模型冷启动。跨应用导航由脚本完成。查看[测试条件、模型路径与已知限制](docs/verification.md#本机视觉助手与跨应用实测)。
 
-| 入口 | 作用 | 停止语义 |
-| --- | --- | --- |
-| DeepSeek Harness · 原会话 | 通过本机宿主插件绑定活动会话，支持执行中改口和排队 | 单独移除本应用的待处理消息，报告宿主是否接受取消 |
-| DeepSeek Harness、TRAE、Qoder · ACP | 使用本机 CLI 在指定工作目录创建独立会话，按能力传图 | 发送 `session/cancel`，超时后断开并提示重新连接 |
-| WorkBuddy · 本地助理 | 通过 WorkBuddy OpenAPI 向本地助理发送文字，按消息 ID 查询后续回复 | 停止本地等待，外部任务可能继续 |
-| MCP 桌面工具 | 在宿主聊天里读取主动共享的目标、标注或提出一步操作 | 立即撤销共享和本地待审操作，宿主自己的工具独立运行 |
+## 参与开发
 
-TRAE、Qoder 和 WorkBuddy 桌面端均可按[接入指南](docs/integrations.md)配置 stdio MCP。在 Agent 账号上实际运行前，请查阅[已验证和待验证项目](docs/verification.md)。
+用 `make test` 运行离线测试，无需桌面权限。添加连接器时，从[协议定义](protocol/openskydive.schema.json)和[共享样例](protocol/samples.json)开始。欢迎用中文或英文提交 Issue 和 Pull Request。
 
-## 开发与维护
-
-| 命令 | 用途 |
-| --- | --- |
-| `make build` / `make app` | 构建调试程序或本地签名的 `target/release/bundle/macos/OpenSkydive.app` |
-| `make test` | 默认离线测试，包括 Rust 核心与引擎、Vision 和 Node.js 协议测试 |
-| `make test-live` | 启动独立 DSH Web 宿主和离线模型，运行双会话联调，需要 `dsh` |
-| `make eval-desktop` | macOS 实机评测。用固定脚本操作独立样例窗口，核对真实点击、选择结果和打断行为 |
-| `make eval-local` | 启动生产版 MiniCPM-o 连接器，在 AppKit 表单中验证勾选、授权与接管 |
-| `make eval-video` | 验证真实显示器的连续视频回调，仅在内存中检查 JPEG |
-| `make eval-apps` | 使用临时文件和独立 Chrome 配置，验证 Finder、Numbers 和浏览器之间的任务 |
-| `make eval-model` | 用本机 MiniCPM-o 4.5 根据样例截图和控件列表生成选择清单，运行同一组评测 |
-| `make dsh-web` | 启动本机 DSH Web 并临时加载插件，使用当前 DSH 配置 |
-| `make mcp-config` | 输出指向本机 Node 和本仓库入口的 MCP 配置 |
-| `make format` / `make check` | 格式化 Rust 或运行格式、静态检查、测试、打包、签名校验 |
-
-两种评测都需要 Swift 编译器和宿主终端的辅助功能、屏幕录制权限。评测只截取样例窗口，使用合成音频，自动模拟确认，不连接云端。运行期间请保持窗口可见。加上 `EVAL_ROUNDS=3` 可连续跑三轮。结果保存在 `target/evaluation/`，模型路径和指标口径见[评测记录](docs/verification.md#原生窗口与本地模型评测)。
-
-Windows 安装包用 `cargo tauri build --bundles nsis` 在 `app/` 目录生成。
-
-[core](crates/core/) 管理请求和桌面操作状态，[engine](crates/engine/) 编排全部用例，[platform](crates/platform/) 定义系统能力，由 [platform-macos](crates/platform-macos/) 和 [platform-windows](crates/platform-windows/) 实现。[app](app/) 提供窗口与界面，[Integrations](Integrations/) 存放 DSH、ACP、WorkBuddy 和 MCP 的实现，[protocol](protocol/) 固定它们之间的消息格式。
-
-欢迎提交 Issue 和 Pull Request。请阅读[贡献指南](CONTRIBUTING.md)、[社区行为准则](CODE_OF_CONDUCT.md)、[安全策略](SECURITY.md)和[变更记录](CHANGELOG.md)。
-
-OpenSkydive 采用 [GNU General Public License 第 3 版](LICENSE)，SPDX 标识为 `GPL-3.0-only`。
+[贡献指南](CONTRIBUTING.md) · [构建与评测](docs/usage.md#构建与评测) · [变更记录](CHANGELOG.md) · [行为准则](CODE_OF_CONDUCT.md) · [安全策略](SECURITY.md) · [GPL-3.0-only](LICENSE)
