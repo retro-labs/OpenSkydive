@@ -8,6 +8,8 @@ pub enum DesktopAction {
     Highlight,
     Click,
     Type,
+    /// Explicit whole-field editing in local controls only. Never proposed by a connector.
+    Replace,
     ScrollUp,
     ScrollDown,
 }
@@ -25,6 +27,9 @@ pub struct DesktopIntent {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// A literal supplied in the command, never the native field's contents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
 }
 
 impl DesktopIntent {
@@ -36,6 +41,7 @@ impl DesktopIntent {
             y: None,
             label: None,
             text: None,
+            expected: None,
         }
     }
 
@@ -44,11 +50,23 @@ impl DesktopIntent {
         if self.target.is_empty() || self.label.as_ref().is_some_and(|label| label.chars().count() > 60) {
             return false;
         }
-        if self.action == DesktopAction::Type
-            && !self
+        if self.action == DesktopAction::Replace
+            && self
                 .text
-                .as_ref()
-                .is_some_and(|text| !text.is_empty() && text.chars().count() <= 500)
+                .as_deref()
+                .is_some_and(|text| text.contains(['\r', '\n', '\0']))
+        {
+            return false;
+        }
+        if let Some(old) = &self.expected
+            && (self.action != DesktopAction::Replace || old.is_empty() || old.chars().count() > 500)
+        {
+            return false;
+        }
+        if matches!(self.action, DesktopAction::Type | DesktopAction::Replace)
+            && !self.text.as_ref().is_some_and(|text| {
+                (self.action == DesktopAction::Replace || !text.is_empty()) && text.chars().count() <= 500
+            })
         {
             return false;
         }

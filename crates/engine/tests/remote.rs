@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::{Bench, Host, trae};
-use openskydive_core::{DesktopAction, Failure};
+use openskydive_core::{DesktopAction, Failure, ToolStatus};
 use openskydive_engine::{Command, Phase, Provider, RealtimeAccess, Said};
 use openskydive_platform::{Frame, Point, Rect, Sound};
 use serde_json::json;
@@ -26,6 +26,8 @@ fn access(provider: Provider, acts: bool) -> RealtimeAccess {
         model: String::new(),
         base_url: String::new(),
         acts,
+        share_agent_reply: false,
+        share_controls: false,
     }
 }
 
@@ -60,11 +62,14 @@ impl Bench {
     fn show(&self, jpeg: &[u8]) {
         *self.desk.frame.lock().unwrap() = Ok(Frame {
             jpeg: jpeg.to_vec(),
-            area: Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 2000.0,
-                height: 1000.0,
+            screen: openskydive_platform::Screen {
+                id: 1,
+                area: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 2000.0,
+                    height: 1000.0,
+                },
             },
         });
     }
@@ -146,9 +151,11 @@ async fn without_screen_recording_the_model_listens_but_cannot_point() {
     assert!(bench.service.frames().is_empty());
     assert_eq!(bench.service.tools(), ["scroll", "stop_scroll", "scroll_speed"]);
 
-    bench
-        .service
-        .call("c1", "show", json!({ "x": 500, "y": 500, "label": "这里" }));
+    bench.service.call(
+        "c1",
+        "show",
+        json!({ "observation": "0.0.0", "x": 500, "y": 500, "label": "这里" }),
+    );
     bench.view().await;
     assert_eq!(bench.answer(), Err("还没有看到屏幕".into()));
 }
@@ -238,7 +245,7 @@ async fn a_call_the_service_takes_back_is_undone() {
     bench.service.call(
         "c2",
         "propose",
-        json!({ "x": 100, "y": 100, "action": "click", "label": "保存" }),
+        json!({ "observation": bench.service.observation(), "x": 100, "y": 100, "action": "click", "label": "保存" }),
     );
     assert!(bench.view().await.pending.is_some());
     bench.service.say(Said::Cancel("c2".into()));
@@ -250,28 +257,35 @@ async fn a_call_the_service_takes_back_is_undone() {
 async fn the_model_points_and_proposes_but_only_the_user_acts() {
     // Not allowed to act: the tool is not offered, and a call for it anyway is refused.
     let bench = Bench::calling(Host::default(), false).await;
-    assert_eq!(bench.service.tools(), ["scroll", "stop_scroll", "scroll_speed", "show"]);
+    assert_eq!(
+        bench.service.tools(),
+        ["scroll", "stop_scroll", "scroll_speed", "observe", "show"]
+    );
     bench.service.call(
         "c1",
         "propose",
-        json!({ "x": 500, "y": 500, "action": "click", "label": "保存" }),
+        json!({ "observation": bench.service.observation(), "x": 500, "y": 500, "action": "click", "label": "保存" }),
     );
     let view = bench.view().await;
     assert_eq!(bench.answer(), Err("用户没有允许点击和输入".into()));
     assert!(view.pending.is_none() && view.target.is_none());
 
     // A place in the picture maps onto the display it shows: 2000 x 1000 here.
-    bench
-        .service
-        .call("c2", "show", json!({ "x": 500, "y": 250, "label": "排序按钮" }));
+    bench.service.call(
+        "c2",
+        "show",
+        json!({ "observation": bench.service.observation(), "x": 500, "y": 250, "label": "排序按钮" }),
+    );
     bench.view().await;
     assert_eq!(
         bench.window.annotations.lock().unwrap().last(),
         Some(&(Point { x: 1000.0, y: 250.0 }, "排序按钮".to_owned()))
     );
-    bench
-        .service
-        .call("c3", "show", json!({ "x": 1200, "y": 250, "label": "" }));
+    bench.service.call(
+        "c3",
+        "show",
+        json!({ "observation": bench.service.observation(), "x": 1200, "y": 250, "label": "" }),
+    );
     bench.view().await;
     assert!(bench.answer().is_err());
 
@@ -281,14 +295,14 @@ async fn the_model_points_and_proposes_but_only_the_user_acts() {
     bench.service.call(
         "c1",
         "propose",
-        json!({ "x": 250, "y": 500, "action": "type", "label": "搜索框" }),
+        json!({ "observation": bench.service.observation(), "x": 250, "y": 500, "action": "type", "label": "搜索框" }),
     );
     bench.view().await;
     assert_eq!(bench.answer(), Err("输入文字要带 text，点击不带".into()));
     bench.service.call(
         "c2",
         "propose",
-        json!({ "x": 250, "y": 500, "action": "type", "text": "华东区", "label": "搜索框" }),
+        json!({ "observation": bench.service.observation(), "x": 250, "y": 500, "action": "type", "text": "华东区", "label": "搜索框" }),
     );
     let view = bench.view().await;
     assert_eq!(bench.desk.sampled().last(), Some(&Some(Point { x: 500.0, y: 500.0 })));
@@ -297,13 +311,13 @@ async fn the_model_points_and_proposes_but_only_the_user_acts() {
         (pending.action, pending.text.as_deref()),
         (DesktopAction::Type, Some("华东区"))
     );
-    assert_eq!(bench.answer(), Ok("已请用户在窗口里确认，尚未执行".into()));
+    assert_eq!(bench.service.answers().len(), 1, "no result while awaiting review");
     assert_eq!(*bench.window.reveals.lock().unwrap(), 1);
     // One at a time, and nothing happened yet.
     bench.service.call(
         "c3",
         "propose",
-        json!({ "x": 10, "y": 10, "action": "click", "label": "关闭" }),
+        json!({ "observation": bench.service.observation(), "x": 10, "y": 10, "action": "click", "label": "关闭" }),
     );
     bench.view().await;
     assert_eq!(bench.answer(), Err("上一步还在等用户确认".into()));
@@ -336,12 +350,13 @@ async fn a_task_goes_to_the_connected_agent_and_the_session_stays_on() {
     let view = bench.view().await;
     assert_eq!(bench.host.sent.lock().unwrap()[0].0, "把这张表按成交额排序");
     assert!(matches!(view.phase, Phase::Running { .. }) && view.live);
-    assert_eq!(bench.answer(), Ok("已交给 TRAE · ACP".into()));
+    assert!(bench.service.answers().is_empty(), "the host has not finished");
     assert!(bench.service.connected() && bench.desk.sound(Sound::Samples(vec![0; 160])));
 
     bench.service.call("c2", "stop_agent", json!({}));
     let view = bench.view().await;
     assert_eq!(*bench.host.stops.lock().unwrap(), ["k"]);
+    assert_eq!(bench.service.receipts()[0].status, Some(ToolStatus::Stopped));
     assert!(view.phase == Phase::Stopped && view.live);
     bench.service.call("c3", "stop_agent", json!({}));
     bench.view().await;
@@ -409,6 +424,11 @@ async fn nothing_is_claimed_or_kept_while_the_system_still_asks_for_the_micropho
     assert!(view.realtime.is_some_and(|realtime| !realtime.streaming));
     assert!(bench.service.frames().is_empty());
 
+    bench.service.call("early", "observe", json!({}));
+    assert_eq!(bench.view().await.status, "正在打开麦克风…");
+    assert!(bench.service.frames().is_empty());
+    assert_eq!(bench.service.receipts()[0].status, Some(ToolStatus::Rejected));
+
     // Giving up hangs up, though the question is still open.
     bench.engine.command(Command::ToggleLive);
     assert!(!bench.view().await.live);
@@ -458,10 +478,279 @@ fn the_window_and_the_engine_agree_on_the_choice_of_service() {
             model: String::new(),
             base_url: "https://relay.example/v1".into(),
             acts: true,
+            share_agent_reply: false,
+        share_controls: false,
         }))
     );
     let offline: Command = serde_json::from_value(json!({ "type": "realtime", "value": null })).unwrap();
     assert_eq!(offline, Command::Realtime(None));
     // The key is in no text the engine prints.
     assert!(!format!("{chosen:?}").contains("sample"));
+}
+
+fn click(bench: &Bench, id: &str, observation: &str) {
+    bench.service.call(
+        id,
+        "propose",
+        json!({"observation": observation,"action":"click","x":500,"y":500,"label":"保存"}),
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_display_change_invalidates_coordinates_even_when_the_pixels_are_identical() {
+    let b = Bench::calling(Host::default(), true).await;
+    let first = b.service.observation();
+    b.desk.frame.lock().unwrap().as_mut().unwrap().screen.area.x = 2000.0;
+    click(&b, "early", &first);
+    assert!(b.view().await.pending.is_none());
+    assert_eq!(b.service.receipts()[0].status, Some(ToolStatus::Stale));
+    b.desk.frame.lock().unwrap().as_mut().unwrap().screen.area.x = 0.0;
+    click(&b, "back", &first);
+    assert!(
+        b.view().await.pending.is_none(),
+        "returning cannot revive the old picture"
+    );
+    b.desk.frame.lock().unwrap().as_mut().unwrap().screen.area.x = 2000.0;
+    sleep(ms(4500)).await;
+    assert_eq!(b.service.frames().len(), 2);
+    let next = b.service.observation();
+    assert_ne!(first, next);
+    click(&b, "late", &first);
+    b.service.call("bad", "show", json!({"x":500,"y":500}));
+    assert!(b.view().await.pending.is_none());
+    assert!(b.desk.sampled().is_empty());
+    assert!(b.window.annotations.lock().unwrap().is_empty());
+    click(&b, "valid", &next);
+    let pending = b.view().await.pending.unwrap();
+    assert_eq!(b.desk.sampled()[0].unwrap().x, 3000.0);
+    b.service.call(
+        "corner",
+        "show",
+        json!({"observation":next, "x":1000, "y":1000, "label":"边角"}),
+    );
+    b.view().await;
+    assert_eq!(
+        b.window.annotations.lock().unwrap().last().unwrap().0,
+        Point { x: 3999.0, y: 999.0 }
+    );
+    // A different display can occupy the very same desktop bounds between timer ticks.
+    b.desk.frame.lock().unwrap().as_mut().unwrap().screen.id += 1;
+    b.engine.command(Command::Confirm(pending));
+    assert!(b.view().await.pending.is_none());
+    assert!(b.desk.inputs().is_empty());
+    assert_eq!(b.service.receipts().last().unwrap().status, Some(ToolStatus::Stale));
+}
+
+#[tokio::test(start_paused = true)]
+async fn speech_alone_retires_the_old_proposal_and_old_calls_cannot_recreate_it() {
+    let b = Bench::calling(Host::default(), true).await;
+    let first = b.service.observation();
+    click(&b, "c1", &first);
+    let old = b.view().await.pending.unwrap();
+    b.desk.sound(Sound::Voice(true));
+    b.service.say(Said::Heard("不对，别点保存".into()));
+    assert!(b.view().await.pending.is_none());
+    assert_eq!(b.service.receipts()[0].status, Some(ToolStatus::Interrupted));
+    b.desk.sound(Sound::Voice(false));
+    b.service.say(Said::Cancel("c1".into()));
+    b.engine.command(Command::Confirm(old));
+    click(&b, "delayed", &first);
+    assert!(b.view().await.pending.is_none());
+    assert_eq!(b.service.receipts().len(), 2);
+    sleep(ms(1100)).await;
+    click(&b, "c1", &b.service.observation());
+    assert!(b.view().await.pending.is_none());
+    assert!(b.desk.inputs().is_empty());
+    assert_eq!(b.service.receipts().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn three_reviewed_steps_each_receive_one_new_observation_before_continuing() {
+    let b = Bench::calling(Host::default(), true).await;
+    b.service.call("read", "observe", json!({}));
+    b.view().await;
+    let mut token = b.service.receipts()[0].observation.clone().unwrap();
+    for (index, id) in ["filter", "region", "sort"].iter().enumerate() {
+        click(&b, id, &token);
+        let pending = b.view().await.pending.unwrap();
+        assert_eq!(b.service.receipts().len(), index + 1);
+        assert_eq!(b.desk.inputs().len(), index);
+        b.engine.command(Command::Confirm(pending.clone()));
+        b.engine.command(Command::Confirm(pending));
+        for _ in 0..100 {
+            b.view().await;
+            if b.service.receipts().len() == index + 2 {
+                break;
+            }
+        }
+        let receipts = b.service.receipts();
+        assert_eq!(receipts.len(), index + 2);
+        let receipt = receipts.last().unwrap();
+        assert_eq!(&receipt.id, id);
+        assert_eq!(receipt.status, Some(ToolStatus::Observed));
+        let fresh = receipt.observation.clone().unwrap();
+        assert_ne!(token, fresh);
+        assert_eq!(fresh, b.service.observation());
+        token = fresh;
+    }
+    assert_eq!(b.desk.inputs(), ["click", "click", "click"]);
+    assert_eq!(
+        b.service.frames().len(),
+        5,
+        "initial, explicit read and three forced frames"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn acceptance_failure_and_refusal_are_distinct_terminal_results() {
+    let b = Bench::calling(Host::default(), true).await;
+    click(&b, "r", &b.service.observation());
+    b.engine.command(Command::Reject);
+    assert!(b.view().await.pending.is_none());
+    assert_eq!(b.service.receipts()[0].status, Some(ToolStatus::Rejected));
+    for (id, result, status) in [
+        (
+            "ok",
+            Ok(openskydive_platform::Performed::Accepted),
+            ToolStatus::Accepted,
+        ),
+        ("fail", Err(Failure::from("本机错误详情")), ToolStatus::Failed),
+    ] {
+        b.desk.spot.lock().unwrap().as_mut().unwrap().outcome = result;
+        click(&b, id, &b.service.observation());
+        let action = b.view().await.pending.unwrap();
+        b.engine.command(Command::Confirm(action));
+        for _ in 0..100 {
+            b.view().await;
+            if b.service.receipts().last().is_some_and(|r| r.id == id) {
+                break;
+            }
+        }
+        assert_eq!(b.service.receipts().last().unwrap().status, Some(status));
+    }
+    assert_eq!(b.desk.inputs(), ["click"]);
+    assert!(!b.answer().unwrap_err().contains("本机错误详情"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_this_calls_delegated_task_can_return_a_bounded_reply_when_opted_in() {
+    for share in [false, true] {
+        let b = Bench::new(Host::default());
+        *b.host.reply.lock().unwrap() = Ok(format!("{}不外发", "字".repeat(500)));
+        b.connect(trae()).await;
+        let mut settings = access(Provider::Openai, false);
+        settings.share_agent_reply = share;
+        b.engine.command(Command::Realtime(Some(settings)));
+        b.engine.command(Command::ToggleLive);
+        b.view().await;
+        b.service.call("delegate", "ask_agent", json!({"text":"整理表格"}));
+        assert!(matches!(b.view().await.phase, Phase::Running { .. }));
+        assert!(b.service.answers().is_empty());
+        sleep(ms(1100)).await;
+        assert!(matches!(b.view().await.phase, Phase::Completed { .. }));
+        let reply = b.answer().unwrap();
+        assert_eq!(reply.contains(&"字".repeat(500)), share);
+        assert!(!reply.contains("不外发"));
+        assert_eq!(b.service.receipts()[0].status, Some(ToolStatus::Completed));
+        b.engine.submit("手工任务".into()).await;
+        sleep(ms(1100)).await;
+        assert_eq!(b.service.answers().len(), 1);
+        b.service.call("old", "ask_agent", json!({"text":"旧任务"}));
+        b.view().await;
+        b.engine.command(Command::ToggleLive);
+        b.view().await;
+        b.call(false).await;
+        sleep(ms(1100)).await;
+        assert_eq!(b.service.answers().len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn changing_the_target_or_ending_the_call_invalidates_only_owned_reviews() {
+    let b = Bench::calling(Host::default(), true).await;
+    click(&b, "first", &b.service.observation());
+    let old = b.view().await.pending.unwrap();
+    let target = b.pick().await;
+    assert_eq!(b.service.receipts()[0].status, Some(ToolStatus::Stale));
+    b.engine.command(Command::Confirm(old));
+    assert_eq!(b.view().await.target.unwrap().id, target);
+    click(&b, "second", &b.service.observation());
+    let old = b.view().await.pending.unwrap();
+    b.engine.command(Command::ToggleLive);
+    b.engine.command(Command::Confirm(old));
+    assert!(b.view().await.pending.is_none());
+    assert!(b.desk.inputs().is_empty());
+    assert_eq!(b.service.receipts().len(), 1);
+}
+
+#[tokio::test]
+async fn a_committed_step_keeps_its_result_through_speech_and_manual_repicking() {
+    let b = Bench::calling(Host::default(), true).await;
+    let release = b.desk.hold_result();
+    click(&b, "step", &b.service.observation());
+    let pending = b.view().await.pending.unwrap();
+    b.engine.command(Command::Confirm(pending));
+    for _ in 0..100 {
+        b.view().await;
+        if !b.desk.inputs().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(b.desk.inputs(), ["click"]);
+    b.desk.sound(Sound::Voice(true));
+    let target = b.pick().await;
+    assert!(b.service.receipts().is_empty());
+    drop(release);
+    for _ in 0..100 {
+        b.view().await;
+        if !b.service.receipts().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(b.service.receipts().len(), 1);
+    assert_eq!(b.service.receipts()[0].status, Some(ToolStatus::Observed));
+    assert_eq!(b.view().await.target.unwrap().id, target);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_realtime_steer_in_dsh_does_not_claim_the_manual_task() {
+    let b = Bench::new(Host::default());
+    b.connect(openskydive_engine::Access::Live {
+        host: "dsh-0123456789ab".into(),
+        session_id: "s-1".into(),
+    })
+    .await;
+    b.call(false).await;
+    assert!(b.engine.submit("排序".into()).await);
+    b.service.call("edit", "ask_agent", json!({"text":"只看华南区"}));
+    assert_eq!(b.view().await.status, "宿主接受改口");
+    assert!(b.answer().unwrap().contains("提交改口"));
+    assert_eq!(b.host.sent.lock().unwrap().len(), 1);
+    sleep(ms(1100)).await;
+    assert!(matches!(b.view().await.phase, Phase::Completed { .. }));
+    assert_eq!(b.service.receipts().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_observation_invalidates_the_old_frame_and_an_expired_review_never_runs() {
+    let b = Bench::calling(Host::default(), true).await;
+    let old = b.service.observation();
+    let frame = b.desk.frame.lock().unwrap().clone();
+    *b.desk.frame.lock().unwrap() = Err("capture failed".into());
+    b.service.call("bad", "observe", json!({}));
+    b.view().await;
+    assert_eq!(b.service.receipts()[0].status, Some(ToolStatus::Stale));
+    assert!(b.service.receipts()[0].observation.is_none());
+    *b.desk.frame.lock().unwrap() = frame;
+    click(&b, "old", &old);
+    assert!(b.view().await.pending.is_none());
+    b.service.call("again", "observe", json!({}));
+    b.view().await;
+    click(&b, "expire", &b.service.observation());
+    let pending = b.view().await.pending.unwrap();
+    sleep(ms(91_000)).await;
+    b.engine.command(Command::Confirm(pending));
+    assert!(b.view().await.pending.is_none());
+    assert!(b.desk.inputs().is_empty());
+    assert_eq!(b.service.receipts().last().unwrap().status, Some(ToolStatus::Stale));
 }

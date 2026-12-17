@@ -3,8 +3,8 @@
 html,
 body {
   margin: 0;
-  width: 260px;
-  height: 100px;
+  width: 100%;
+  height: 100%;
   overflow: hidden;
   background: transparent;
 }
@@ -23,6 +23,7 @@ body {
   color: #fff;
   font: bold 14px/22px system-ui, "PingFang SC", "Microsoft YaHei UI", sans-serif;
   background: rgb(0 0 0 / 85%);
+  border-radius: 7px;
 }
 
 #ring {
@@ -36,3 +37,19 @@ body {
   border-radius: 50%;
   background: rgb(255 149 0 / 13%);
 }
+
+#cursor { display: none }
+.control #ring {
+  left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: var(--width); height: var(--height);
+  border: 2px solid #1768e4; border-radius: 6px;
+  box-shadow: 0 0 0 1px white, 0 0 0 5px #1768e42e;
+  background: #1768e412;
+}
+.control #cursor {
+  display: block; position: absolute;
+  left: calc(50% + var(--width) / 2 - 5px);
+  top: calc(50% + var(--height) / 2 - 5px);
+  filter: drop-shadow(0 2px 3px #0005);
+}
+.control #label { background: #1053ba }

@@ -5,12 +5,13 @@
   "description": "Every message is one line of UTF-8 JSON. Receivers ignore unknown fields in agent output but never produce them. String lengths count Unicode code points.",
   "$defs": {
     "intent": {
-      "description": "One annotation or one reviewed action on the sampled control. Coordinates are fractions of the sampled region from its top left and may only move an annotation.",
+      "description": "One annotation or one reviewed action on the sampled control. Coordinates can only move an annotation. The replace action is exclusive to local window review, never agent or MCP proposals. Its text is the new full field value (empty to clear); expected, when given, is the original text specified by the user, not a readback.",
       "type": "object",
       "required": ["target", "action"],
       "properties": {
         "target": { "type": "string", "minLength": 1 },
-        "action": { "enum": ["highlight", "click", "type", "scrollUp", "scrollDown"] },
+        "action": { "enum": ["highlight", "click", "type", "replace", "scrollUp", "scrollDown"] },
+        "expected": { "type": "string", "minLength": 1, "maxLength": 500 },
         "x": { "type": "number", "minimum": 0, "maximum": 1 },
         "y": { "type": "number", "minimum": 0, "maximum": 1 },
         "label": { "type": "string", "maxLength": 60 },
@@ -19,6 +20,11 @@
       "dependentRequired": { "x": ["y"], "y": ["x"] },
       "allOf": [
         { "if": { "required": ["x"] }, "then": { "properties": { "action": { "const": "highlight" } } } },
+        { "if": { "required": ["expected"] }, "then": { "properties": { "action": { "const": "replace" } } } },
+        {
+          "if": { "properties": { "action": { "const": "replace" } } },
+          "then": { "required": ["text"], "properties": { "text": { "maxLength": 500, "pattern": "^[^\\r\\n\\x00]*$" } } }
+        },
         {
           "if": { "properties": { "action": { "const": "type" } } },
           "then": { "required": ["text"], "properties": { "text": { "minLength": 1, "maxLength": 500 } } }
@@ -171,6 +177,26 @@
         "text": { "type": "string" }
       }
     },
+    "observation": {
+      "description": "Opaque reference to one desktop picture, scoped to the current live session and intent. Never infer it from arrival order.",
+      "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "controlDelta": {
+      "description": "Only by opt-in. Apply removals, then upserts. Without base this replaces the tree. IDs are local to one call and can only be used with the enclosing observation.",
+      "type": "object", "required": ["upsert", "removed", "partial"], "additionalProperties": false,
+      "properties": {
+        "base": { "$ref": "#/$defs/observation" }, "partial": { "type": "boolean" },
+        "removed": { "type": "array", "maxItems": 48, "items": { "type": "string", "pattern": "^c[0-9]+$" } },
+        "upsert": { "type": "array", "maxItems": 48, "items": {
+          "type": "object", "required": ["id", "name", "role", "x", "y", "actions"], "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string", "pattern": "^c[0-9]+$" }, "name": { "type": "string", "maxLength": 60 },
+            "role": { "type": "string", "maxLength": 32 }, "actions": { "type": "array", "items": { "enum": ["click", "type"] } },
+            "x": { "type": "number", "minimum": 0, "maximum": 1000 }, "y": { "type": "number", "minimum": 0, "maximum": 1000 }
+          }
+        } }
+      }
+    },
     "realtimeRequest": {
       "description": "Application to connector process, realtime model session. Only realtime is answered (id), with an error when the session was hung up or replaced before it opened. The notes have no id and are never answered. A result carries exactly one of output and error. data is base64: PCM16LE mono at the rate of the realtime request for audio, JPEG for frame. Provider comni is the local Comni: see comniRequest.",
       "oneOf": [
@@ -208,18 +234,34 @@
           "required": ["method", "session", "data"],
           "additionalProperties": false,
           "properties": {
-            "method": { "enum": ["audio", "frame"] },
+            "method": { "const": "audio" },
             "session": { "type": "string", "minLength": 1 },
             "data": { "type": "string" }
           }
         },
         {
           "type": "object",
+          "required": ["method", "session", "data", "observation"],
+          "additionalProperties": false,
+          "properties": {
+            "method": { "const": "frame" },
+            "session": { "type": "string", "minLength": 1 },
+            "data": { "type": "string", "minLength": 1 },
+            "observation": { "$ref": "#/$defs/observation" }
+          }
+        },
+        {
+          "description": "One terminal reply per tool call. propose waits for review and native completion. A new observation references the preceding refreshed frame. accepted means the effect is unknown.",
+          "type": "object",
           "required": ["method", "session", "call", "name"],
+          "dependentRequired": { "controls": ["observation", "output"] },
           "additionalProperties": false,
           "properties": {
             "method": { "const": "result" },
             "session": { "type": "string", "minLength": 1 },
+            "status": { "enum": ["ready", "observed", "accepted", "rejected", "stale", "interrupted", "failed", "completed", "stopped", "running"] },
+            "observation": { "$ref": "#/$defs/observation" },
+            "controls": { "$ref": "#/$defs/controlDelta" },
             "call": { "type": "string" },
             "name": { "type": "string" },
             "output": { "type": "string" },
@@ -268,6 +310,12 @@
       "allOf": [
         { "if": { "properties": { "kind": { "enum": ["heard", "reply"] } } }, "then": { "required": ["text"] } },
         { "if": { "properties": { "kind": { "const": "call" } } }, "then": { "required": ["call", "name", "arguments"] } },
+        { "if": { "properties": { "kind": { "const": "call" }, "name": { "enum": ["show", "propose"] } }, "required": ["name"] }, "then": { "properties": { "arguments": { "required": ["observation"], "properties": { "observation": { "$ref": "#/$defs/observation" } } } } } },
+        { "if": { "properties": { "kind": { "const": "call" }, "name": { "const": "propose" } }, "required": ["name"] }, "then": { "properties": { "arguments": {
+          "oneOf": [ { "required": ["control"] }, { "required": ["x", "y"] } ], "dependentRequired": { "x": ["y"], "y": ["x"] },
+          "properties": { "control": { "type": "string", "pattern": "^c[0-9]+$" } }
+        } } } },
+        { "if": { "properties": { "kind": { "const": "call" }, "name": { "enum": ["agent_status", "update_agent"] } }, "required": ["name"] }, "then": { "properties": { "arguments": { "required": ["job"], "properties": { "job": { "type": "string", "minLength": 1 } } } } } },
         { "if": { "properties": { "kind": { "const": "cancel" } } }, "then": { "required": ["call"] } },
         { "if": { "properties": { "kind": { "const": "timing" } } }, "then": { "required": ["wallMs", "decodeMs", "visionTokens", "droppedInput"] } },
         { "if": { "properties": { "kind": { "const": "playback" } } }, "then": { "required": ["data"] } }

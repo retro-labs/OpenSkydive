@@ -65,11 +65,11 @@ impl Stub {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_spoken_scroll_reaches_the_wheel_through_the_connector_and_back() {
+async fn start(acts: bool) -> (tokio::process::Child, Stub, Arc<Bridge>, Arc<Fake>, Engine) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut service = tokio::process::Command::new("node")
         .arg(root.join("Tests/Integration/fixtures/gemini-stub.mjs"))
+        .args(acts.then_some("--review"))
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
@@ -96,9 +96,61 @@ async fn a_spoken_scroll_reaches_the_wheel_through_the_connector_and_back() {
         key: "sample-key".into(),
         model: String::new(),
         base_url: format!("http://127.0.0.1:{port}"),
-        acts: false,
+        acts,
+        share_agent_reply: false,
+        share_controls: false,
     })));
     engine.command(Command::ToggleLive);
+    (service, stub, bridge, desk, engine)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reviewed_sequence_returns_the_new_picture_before_each_tool_result() {
+    let (_service, mut stub, _bridge, desk, engine) = start(true).await;
+    let setup = stub.got("setup").await;
+    assert!(setup["tools"].as_array().unwrap().contains(&json!("propose")));
+    stub.got("frame").await;
+    assert!(desk.sound(Sound::Samples(vec![1; 1600])));
+    stub.got("audio").await;
+    let mut last = String::new();
+    for (index, label) in ["筛选", "华南区", "成交额降序", ""].iter().enumerate() {
+        assert_eq!(stub.next().await["got"], "frame");
+        let result = stub.next().await;
+        let response = &result["response"];
+        let expected = if index == 0 {
+            "read".to_owned()
+        } else {
+            format!("step{index}")
+        };
+        assert_eq!(response["id"], expected);
+        assert_eq!(
+            response["response"]["status"],
+            if index == 0 { "ready" } else { "observed" }
+        );
+        let fresh = response["response"]["observation"].as_str().unwrap();
+        assert_ne!(last, fresh);
+        last = fresh.to_owned();
+        assert_eq!(desk.inputs().len(), index);
+        if label.is_empty() {
+            break;
+        }
+        let step = wait_for(&engine, |v| v.pending.is_some()).await.pending.unwrap();
+        assert_eq!(step.label.as_deref(), Some(*label));
+        desk.frame.lock().unwrap().as_mut().unwrap().jpeg[2] += 1;
+        engine.command(Command::Confirm(step));
+    }
+    assert_eq!(desk.inputs(), ["click", "type:华南区", "click"]);
+    assert_eq!(
+        desk.sampled().iter().map(|p| p.unwrap().x).collect::<Vec<_>>(),
+        [400.0, 800.0, 1200.0]
+    );
+    engine.command(Command::Shutdown);
+    stub.got("close").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spoken_scroll_reaches_the_wheel_through_the_connector_and_back() {
+    let (mut service, mut stub, bridge, desk, engine) = start(false).await;
     let view = wait_for(&engine, |view| view.listening && !view.status.starts_with("正在连接")).await;
     assert!(view.status.contains("正在发送给 Gemini Live"), "{}", view.status);
 
@@ -106,7 +158,10 @@ async fn a_spoken_scroll_reaches_the_wheel_through_the_connector_and_back() {
     assert_eq!(stub.got("socket").await["key"], "sample-key");
     let setup = stub.got("setup").await;
     assert_eq!(setup["model"], "models/gemini-4-live");
-    assert_eq!(setup["tools"], json!(["scroll", "stop_scroll", "scroll_speed", "show"]));
+    assert_eq!(
+        setup["tools"],
+        json!(["scroll", "stop_scroll", "scroll_speed", "observe", "show"])
+    );
     // The display went over as it was captured.
     assert_eq!(stub.got("frame").await["bytes"], 5);
 

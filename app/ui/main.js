@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The engine owns the session; the webview owns the draft and local media presentation.
 import { duplexPanel } from './duplex.js'
+import { controlsPanel } from './controls.js'
 
 const { invoke } = window.__TAURI__.core
 const { listen } = window.__TAURI__.event
 
 const $ = id => document.getElementById(id)
 const command = (type, value) => invoke('command', { command: value === undefined ? { type } : { type, value } })
-const titles = { highlight: '圈出位置', click: '点击控件', type: '插入文字', scrollUp: '向上滚动', scrollDown: '向下滚动' }
+const titles = { highlight: '圈出位置', click: '点击控件', type: '插入文字', replace: '替换整框', scrollUp: '向上滚动', scrollDown: '向下滚动' }
 const engines = { gemini: 'Gemini', openai: 'OpenAI', comni: 'Comni' }
 const draft = $('draft')
 const dialog = $('connect')
@@ -131,15 +132,21 @@ function render(next) {
     $('review-text').textContent = view.pending.text ?? ''
   }
   // What is heard appends to whatever the draft held when this way of listening started.
-  if (view.listening && !heard) prefix = draft.value
-  if (view.listening && !remote) draft.value = prefix + view.dictation
+  if (!view.controls && view.listening) {
+    if (!heard) prefix = draft.value
+    if (!remote) draft.value = prefix + view.dictation
+  }
   renderComposer()
-  $('status').textContent = view.status
+  // Before a successful read, show the engine's instructions or error next to the read button.
+  const needsWindow = view.controls?.total === 0
+  $('local-status').textContent = needsWindow ? view.status : ''
+  $('status').textContent = needsWindow ? '仅在本机读取控件，不截图，不连接 Agent。' : view.status
   $('streaming').hidden = !streaming
   if (streaming) $('streaming').textContent = `${view.realtime.sees ? '声音和屏幕' : '声音'} → ${view.realtime.title}`
   $('connecting').hidden = !view.connecting
   renderConnect()
   renderDuplex(view)
+  renderControls(view)
   fit()
 }
 
@@ -259,6 +266,7 @@ $('open-realtime').onclick = () => {
   $('rt-model').value = chosen?.model ?? ''
   $('rt-base').value = chosen?.baseUrl ?? ''
   $('rt-acts').checked = !!chosen?.acts
+  $('rt-share-reply').checked = !!chosen?.shareAgentReply
   engine.showModal()
   invoke('modal', { open: true })
   renderEngine()
@@ -271,15 +279,18 @@ engine.onclose = () => {
 $('rt-cancel').onclick = () => engine.close()
 $('rt-provider').onchange = () => {
   $('rt-key').value = ''
+  $('rt-share-reply').checked = false
   renderEngine()
 }
 $('rt-key').oninput = renderEngine
+$('rt-base').oninput = () => { $('rt-share-reply').checked = false }
 $('realtime-form').onsubmit = event => {
   event.preventDefault()
   const provider = $('rt-provider').value
   key = provider ? $('rt-key').value.trim() : ''
   command('realtime', provider ? {
-    provider, key, model: $('rt-model').value.trim(), baseUrl: $('rt-base').value.trim(), acts: $('rt-acts').checked
+    provider, key, model: $('rt-model').value.trim(), baseUrl: $('rt-base').value.trim(), acts: $('rt-acts').checked,
+    shareAgentReply: $('rt-share-reply').checked
   } : null)
   engine.close()
 }
@@ -343,6 +354,7 @@ new ResizeObserver(fit).observe(engine)
 const environment = await invoke('environment')
 document.body.classList.toggle('mac', environment.macos)
 const renderDuplex = await duplexPanel(environment.macos, command)
+const renderControls = controlsPanel(command, titles)
 for (const key of document.querySelectorAll('kbd[data-key]')) key.textContent = environment.keys[key.dataset.key]
 $('check-accessibility').hidden = !environment.macos
 

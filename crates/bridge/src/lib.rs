@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use openskydive_core::Failure;
+use openskydive_core::{Failure, ToolStatus};
 use openskydive_engine::{
-    Access, Connection, Connector, HostSession, Line, Listener, Provider, Realtime, Revision, Said, Setup, Tool,
+    Access, ControlDelta, Connection, Connector, HostSession, Line, Listener, Provider, Realtime, Revision, Said, Setup, Tool,
     ToolCall, ToolReply,
 };
 use openskydive_platform::BoxFuture;
@@ -108,11 +108,18 @@ enum Note<'a> {
     Frame {
         session: &'a str,
         data: String,
+        observation: &'a str,
     },
     Result {
         session: &'a str,
         call: &'a str,
         name: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<ToolStatus>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        observation: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        controls: Option<&'a ControlDelta>,
         #[serde(skip_serializing_if = "Option::is_none")]
         output: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -487,10 +494,11 @@ impl Line for Wire {
         });
     }
 
-    fn frame(&self, jpeg: &[u8]) {
+    fn frame(&self, jpeg: &[u8], observation: &str) {
         self.inner.note(&Note::Frame {
             session: &self.session,
             data: STANDARD.encode(jpeg),
+            observation,
         });
     }
 
@@ -502,11 +510,22 @@ impl Line for Wire {
         });
     }
 
-    fn answer(&self, call: &str, name: &str, outcome: Result<&str, &str>) {
+    fn answer(
+        &self,
+        call: &str,
+        name: &str,
+        outcome: Result<&str, &str>,
+        status: Option<ToolStatus>,
+        observation: Option<&str>,
+        controls: Option<&ControlDelta>,
+    ) {
         self.inner.note(&Note::Result {
             session: &self.session,
             call,
             name,
+            status,
+            observation,
+            controls,
             output: outcome.ok(),
             error: outcome.err(),
         });
@@ -762,9 +781,12 @@ mod tests {
             parameters: None,
         }];
         let result = |output, error| Note::Result {
+            controls: None,
             session: "s1",
             call: "c1",
             name: "scroll",
+            status: None,
+            observation: None,
             output,
             error,
         };
@@ -780,7 +802,32 @@ mod tests {
             note(Note::Frame {
                 session: "s1",
                 data: "QQ==".into(),
+                observation: "1.0.2",
             }),
+            note(Note::Result {
+                controls: None,
+                session: "s1",
+                call: "c2",
+                name: "propose",
+                status: Some(openskydive_core::ToolStatus::Observed),
+                observation: Some("1.0.2"),
+                output: Some("观察到控件值变化"),
+                error: None,
+            }),
+            note(Note::Result {
+                controls: None,
+                session: "s1",
+                call: "c3",
+                name: "ask_agent",
+                status: Some(openskydive_core::ToolStatus::Completed),
+                observation: None,
+                output: Some("Agent 已完成"),
+                error: None,
+            }),
+            note(Note::Result {session:"s1",call:"read",name:"observe",status:Some(openskydive_core::ToolStatus::Ready),observation:Some("1.0.3"),controls:Some(&openskydive_engine::ControlDelta {
+                base:Some("1.0.2".into()),partial:false,removed:vec!["c1".into()],upsert:vec![openskydive_engine::LiveControl{id:"c2".into(),role:"复选框".into(),name:"华南区".into(),x:200,y:400,actions:vec![openskydive_core::DesktopAction::Click]}]
+            }),output:Some("已刷新画面"),error:None}),
+            note(Note::Result {session:"s1",call:"bg",name:"ask_agent",status:Some(openskydive_core::ToolStatus::Running),observation:None,controls:None,output:Some("job-1"),error:None}),
             note(result(Some("正在向下滚动"), None)),
             note(result(None, Some("滚动需要辅助功能权限"))),
             note(Note::Played {
@@ -812,6 +859,13 @@ mod tests {
                     name: "scroll".into(),
                     arguments: json!({ "direction": "down" }),
                 },
+                Said::Call {
+                    id: "c2".into(),
+                    name: "propose".into(),
+                    arguments: json!({"observation":"1.0.1","x":500,"y":300,"action":"click"})
+                },
+                Said::Call { id:"pick".into(),name:"propose".into(),arguments:json!({"observation":"1.0.3","control":"c2","action":"click"}) },
+                Said::Call {id:"job".into(),name:"agent_status".into(),arguments:json!({"job":"job-1","wait":true})},
                 Said::Cancel("c1".into()),
                 Said::TurnEnded,
                 Said::Closed(None),

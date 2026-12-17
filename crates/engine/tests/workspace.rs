@@ -124,6 +124,20 @@ async fn a_trailing_intent_annotates_inside_the_region_and_input_waits_for_one_c
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_agent_cannot_propose_a_whole_field_edit_even_in_single_step_mode() {
+    let bench = Bench::new(Host::default());
+    bench.connect(trae()).await;
+    let id = bench.pick().await;
+    bench.engine.command(Command::AllowInput(true));
+    *bench.host.reply.lock().unwrap() = Ok(format!(r#"{{"target":"{id}","action":"replace","text":""}}"#));
+    assert!(bench.engine.submit("test".into()).await);
+    sleep(Duration::from_secs(2)).await;
+    let view = bench.view().await;
+    assert!(view.pending.is_none() && view.status.contains("只能在本机操控"));
+    assert!(bench.desk.inputs().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_reply_after_stop_or_for_a_replaced_target_changes_nothing() {
     let bench = Bench::new(Host {
         delay: Duration::from_secs(10),
@@ -191,6 +205,8 @@ async fn shared_target_belongs_to_the_first_channel_until_stop() {
 
     assert!(bench.tool("propose", "a", Some(&id), Some("click")).await.is_err());
     bench.engine.command(Command::AllowInput(true));
+    assert!(bench.tool("propose", "a", Some(&id), Some("replace")).await.is_err());
+    assert!(bench.view().await.pending.is_none());
     assert!(
         bench
             .tool("propose", "a", Some(&id), Some("click"))

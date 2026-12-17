@@ -43,7 +43,7 @@ function note(p) {
   const live = realtime.live
   switch (p.method) {
     case 'audio': live?.audio(p.data); break
-    case 'frame': live?.frame(p.data); break
+    case 'frame': live?.frame(p.data, p.observation); break
     case 'played': live?.played(p.samples, p.interrupt); break
     case 'result': live?.result(p); break
     case 'hangup': hangup(realtime); realtime = undefined; break

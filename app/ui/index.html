@@ -13,6 +13,7 @@
         <strong class="title" data-tauri-drag-region>OpenSkydive</strong>
         <nav aria-label="工作模式">
           <button id="assistant-tab" aria-pressed="true" aria-controls="assistant">桌面助手</button>
+          <button id="controls-tab" aria-pressed="false" aria-controls="controls">本机操控</button>
           <button id="video-tab" aria-pressed="false" aria-controls="video">
             <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="3"/><path d="M8 21h8m-4-3v3M7 11v1m3-4v7m4-8v8m3-5v2"/></svg>
             视频双工
@@ -56,6 +57,52 @@
           </div>
           <p id="video-info">共享指针所在的整块屏幕和麦克风。仅在本机对话，不执行桌面操作。</p>
           <button id="video-action" class="primary" disabled>开始共享</button>
+        </div>
+      </section>
+
+      <section id="controls" hidden aria-label="本机操控">
+        <div class="row">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="16" rx="3"/><path d="M2 8h20M6 5.5h.2M9 5.5h.2"/></svg>
+          <div class="identity grow">
+            <strong id="window-title" class="ellipsis"></strong>
+            <span class="caption">指向目标窗口，按 <kbd data-key="inspect"></kbd> 读取</span>
+          </div>
+          <button id="follow" aria-pressed="false" hidden>跟随指针</button>
+          <button id="read-window">3 秒后读取</button>
+          <button id="clear-window" class="danger" hidden>停止</button>
+        </div>
+        <div id="local-intro">
+          <strong id="local-status" role="status"></strong>
+          <p id="read-guide">也可以点「3 秒后读取」，再把鼠标移到要操作的窗口。</p>
+        </div>
+        <div class="row mac-voice" id="local-speech">
+          <button id="local-mic" aria-pressed="false" aria-describedby="local-heard" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/></svg>
+            <span id="local-mic-label">语音操控</span>
+          </button>
+          <span class="caption grow ellipsis" id="local-heard"></span>
+          <kbd class="caption" data-key="voice"></kbd>
+        </div>
+        <div id="local-work" hidden>
+          <div id="local-run" hidden>
+            <strong class="ellipsis" id="local-region"></strong>
+            <span class="caption">最长 15 秒。说「快一点」「向上滚动」「继续」或「停」。</span>
+          </div>
+          <div class="row search-bar">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+            <input id="local-query" class="grow" role="combobox" aria-label="搜索控件或输入本机指令" aria-controls="matches" aria-expanded="true" autocomplete="off" spellcheck="false" placeholder="查找名称、输入 #3 北京、把输入框改成上海、滚动窗口" />
+            <span id="match-count" class="caption"></span>
+          </div>
+          <div id="matches" role="listbox" aria-label="匹配的控件"></div>
+          <div id="local-empty" class="caption" hidden>未找到控件，试试其他名称或动作</div>
+          <div class="row wrap" id="local-actions">
+            <span class="grow caption" id="local-hint">↑ ↓ 选择　回车预览</span>
+            <button data-prefix="点击" data-input="click">点击</button>
+            <button data-prefix="输入" data-input="type">输入</button>
+            <button data-prefix="上滚" data-input="scrollUp">上滚</button>
+            <button data-prefix="下滚" data-input="scrollDown">下滚</button>
+            <button class="primary" id="local-preview">预览</button>
+          </div>
         </div>
       </section>
 
@@ -118,6 +165,7 @@
         <strong id="review-action"></strong>
         <pre id="review-text" class="grow"></pre>
         <button id="reject">拒绝</button>
+        <button id="continuous" hidden title="仅此滚动区，可调速和换向。检测到人声即暂停，最长 15 秒。">允许连续滚动（可换向，最长 15 秒）</button>
         <button id="confirm" class="warning">确认执行一次</button>
       </section>
 
@@ -199,6 +247,7 @@
             <input id="rt-base" class="grow" placeholder="服务地址，留空用官方地址" autocomplete="off" />
           </div>
           <label><input type="checkbox" id="rt-acts" /> 允许它提出点击和输入，每一步仍由你确认</label>
+          <label><input type="checkbox" id="rt-share-reply" /> 把它委派的 Agent 任务回复前 500 字发回实时服务（默认只报告任务状态）</label>
         </div>
         <div class="row">
           <span class="grow"></span>

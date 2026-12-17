@@ -66,6 +66,7 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "CGError",
     "CGEvent",
     "CGEventTypes",
+    "CGEventSource",
     "CGGeometry",
     "CGImage",
     "CGWindow",

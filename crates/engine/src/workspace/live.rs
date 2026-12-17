@@ -372,6 +372,9 @@ impl Workspace {
     /// A spoken stop with nothing moving: ends the request and keeps listening.
     pub(super) fn halt(&mut self) {
         let active = self.active().is_some();
+        if let Some(request) = self.active() {
+            self.finish_delegation(request, None);
+        }
         self.session.stop();
         abort(&mut self.running);
         self.gate.reject();

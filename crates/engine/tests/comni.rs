@@ -27,6 +27,8 @@ fn asked() -> RealtimeAccess {
         model: "other".into(),
         base_url: "https://relay.example/v1".into(),
         acts: true,
+        share_agent_reply: false,
+        share_controls: false,
     }
 }
 
@@ -37,6 +39,8 @@ fn gemini() -> RealtimeAccess {
         model: String::new(),
         base_url: String::new(),
         acts: false,
+        share_agent_reply: false,
+        share_controls: false,
     }
 }
 
@@ -57,11 +61,14 @@ impl Bench {
     fn show(&self, jpeg: &[u8]) {
         *self.desk.frame.lock().unwrap() = Ok(Frame {
             jpeg: jpeg.to_vec(),
-            area: Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 2000.0,
-                height: 1000.0,
+            screen: openskydive_platform::Screen {
+                id: 1,
+                area: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 2000.0,
+                    height: 1000.0,
+                },
             },
         });
     }
@@ -103,6 +110,8 @@ async fn comni_runs_in_its_one_local_setup_whatever_it_was_given() {
             model: String::new(),
             base_url: String::new(),
             acts: false,
+            share_agent_reply: false,
+        share_controls: false,
             ..asked()
         }
     );

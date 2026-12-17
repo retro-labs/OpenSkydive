@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use openskydive_core::Failure;
+use openskydive_core::{Failure, ToolStatus};
 use openskydive_engine::{
     Access, Command, Connection, Connector, Engine, HostSession, Keys, Line, Listener, Realtime, Revision, Said, Setup,
     Shell, ToolCall, View,
@@ -96,10 +96,20 @@ struct Exchange {
     samples: AtomicUsize,
     credits: Mutex<Vec<(usize, bool)>>,
     frames: Mutex<Vec<Vec<u8>>>,
+    observations: Mutex<Vec<String>>,
+    receipts: Mutex<Vec<Receipt>>,
     answers: Mutex<Vec<(String, Result<String, String>)>>,
 }
 
 struct Wire(Arc<Exchange>);
+
+#[derive(Clone, Debug)]
+pub struct Receipt {
+    pub id: String,
+    pub status: Option<ToolStatus>,
+    pub observation: Option<String>,
+    pub controls: Option<openskydive_engine::ControlDelta>,
+}
 
 impl Line for Wire {
     fn audio(&self, samples: &[i16]) {
@@ -110,11 +120,26 @@ impl Line for Wire {
         self.0.credits.lock().unwrap().push((samples, interrupt));
     }
 
-    fn frame(&self, jpeg: &[u8]) {
+    fn frame(&self, jpeg: &[u8], observation: &str) {
+        self.0.observations.lock().unwrap().push(observation.to_owned());
         self.0.frames.lock().unwrap().push(jpeg.to_vec());
     }
 
-    fn answer(&self, _call: &str, name: &str, outcome: Result<&str, &str>) {
+    fn answer(
+        &self,
+        call: &str,
+        name: &str,
+        outcome: Result<&str, &str>,
+        status: Option<ToolStatus>,
+        observation: Option<&str>,
+        controls: Option<&openskydive_engine::ControlDelta>,
+    ) {
+        self.0.receipts.lock().unwrap().push(Receipt {
+            id: call.into(),
+            status,
+            observation: observation.map(str::to_owned),
+            controls: controls.cloned(),
+        });
         let outcome = outcome.map(str::to_owned).map_err(str::to_owned);
         self.0.answers.lock().unwrap().push((name.to_owned(), outcome));
     }
@@ -192,6 +217,14 @@ impl Service {
 
     pub fn frames(&self) -> Vec<Vec<u8>> {
         self.exchange.frames.lock().unwrap().clone()
+    }
+
+    pub fn observation(&self) -> String {
+        self.exchange.observations.lock().unwrap().last().cloned().unwrap()
+    }
+
+    pub fn receipts(&self) -> Vec<Receipt> {
+        self.exchange.receipts.lock().unwrap().clone()
     }
 
     /// The outcome of each call so far, by tool name.

@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use openskydive_bridge::Bridge;
-use openskydive_engine::{Access, Command, Engine, HostSession, Keys, Revision, Shell, View};
-use openskydive_platform::Point;
+use openskydive_engine::{Access, Command, Engine, HostSession, Keys, LocalCommand, Revision, Shell, View};
+use openskydive_platform::{Point, Rect};
 #[cfg(target_os = "macos")]
 use openskydive_platform_macos::platform;
 #[cfg(windows)]
@@ -35,8 +35,8 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 
 const MAIN: &str = "main";
 const OVERLAY: &str = "overlay";
-/// Show or hide the window, pick, dictate, stop. All with Control and Alt (Option on macOS).
-const SHORTCUTS: [Code; 4] = [Code::Space, Code::KeyP, Code::KeyR, Code::Period];
+/// Show/hide, pick, dictate, stop, inspect. Control + Alt (Option on macOS).
+const SHORTCUTS: [Code; 5] = [Code::Space, Code::KeyP, Code::KeyR, Code::Period, Code::KeyK];
 
 struct Desk {
     engine: Engine,
@@ -55,6 +55,7 @@ struct Environment {
 #[derive(Serialize)]
 struct ShortcutLabels {
     pick: &'static str,
+    inspect: &'static str,
     voice: &'static str,
     stop: &'static str,
 }
@@ -62,12 +63,14 @@ struct ShortcutLabels {
 const LABELS: ShortcutLabels = if cfg!(target_os = "macos") {
     ShortcutLabels {
         pick: "⌃⌥P",
+        inspect: "⌃⌥K",
         voice: "⌃⌥R",
         stop: "⌃⌥.",
     }
 } else {
     ShortcutLabels {
         pick: "Ctrl+Alt+P",
+        inspect: "Ctrl+Alt+K",
         voice: "Ctrl+Alt+R",
         stop: "Ctrl+Alt+.",
     }
@@ -75,17 +78,43 @@ const LABELS: ShortcutLabels = if cfg!(target_os = "macos") {
 
 struct Window(AppHandle);
 
-/// The annotation window is 260 x 100 with its ring centered 130 right of and 66 below its origin.
-fn annotation_origin(overlay: &WebviewWindow, point: Point) -> Position {
-    if cfg!(target_os = "macos") {
-        return LogicalPosition::new(point.x - 130.0, point.y - 66.0).into();
+impl Window {
+    /// The ring has a fixed offset. A control gets a fitted outline and cursor,
+    /// with room for the label even when the control is a small icon.
+    fn mark(&self, point: Point, label: &str, bounds: Option<Rect>) {
+        let Some(overlay) = self.0.get_webview_window(OVERLAY) else {
+            return;
+        };
+        let mac = cfg!(target_os = "macos");
+        let scale = if mac {
+            1.0
+        } else {
+            overlay
+                .monitor_from_point(point.x, point.y)
+                .ok()
+                .flatten()
+                .map_or(1.0, |monitor| monitor.scale_factor())
+        };
+        let (width, height, offset_y, outline) = match bounds {
+            None => (260.0, 100.0, 66.0, None),
+            Some(b) => {
+                let w = b.width / scale;
+                let h = b.height / scale;
+                ((w + 76.0).max(260.0), h + 80.0, h / 2.0 + 40.0, Some([w, h]))
+            }
+        };
+        let left = point.x - width * scale / 2.0;
+        let top = point.y - offset_y * scale;
+        let position: Position = if mac {
+            LogicalPosition::new(left, top).into()
+        } else {
+            PhysicalPosition::new(left, top).into()
+        };
+        let _ = overlay.set_position(position);
+        let _ = overlay.set_size(LogicalSize::new(width, height));
+        let _ = self.0.emit_to(OVERLAY, "annotation", (label, outline));
+        let _ = overlay.show();
     }
-    let scale = overlay
-        .monitor_from_point(point.x, point.y)
-        .ok()
-        .flatten()
-        .map_or(1.0, |monitor| monitor.scale_factor());
-    PhysicalPosition::new(point.x - 130.0 * scale, point.y - 66.0 * scale).into()
 }
 
 fn reveal(app: &AppHandle) {
@@ -106,11 +135,15 @@ impl Shell for Window {
     }
 
     fn annotate(&self, point: Point, label: &str) {
-        if let Some(overlay) = self.0.get_webview_window(OVERLAY) {
-            let _ = self.0.emit_to(OVERLAY, "annotation", label);
-            let _ = overlay.set_position(annotation_origin(&overlay, point));
-            let _ = overlay.show();
-        }
+        self.mark(point, label, None);
+    }
+
+    fn highlight(&self, bounds: Rect, label: &str) {
+        let center = Point {
+            x: bounds.x + bounds.width / 2.0,
+            y: bounds.y + bounds.height / 2.0,
+        };
+        self.mark(center, label, Some(bounds));
     }
 
     fn clear_annotation(&self) {
@@ -218,12 +251,19 @@ fn pressed(app: &AppHandle, index: usize) {
     }
     let main = app.get_webview_window(MAIN);
     if index == 0 && main.is_some_and(|main| main.is_focused().unwrap_or(false) && main.hide().is_ok()) {
+        desk.engine.command(Command::Local(LocalCommand::Close));
         return;
     }
     match index {
         1 => desk.engine.command(Command::Pick),
         2 => desk.engine.command(Command::ToggleVoice),
         3 => desk.engine.command(Command::Stop),
+        4 => {
+            // Revealing the panel before the asynchronous traversal starts could
+            // obscure the window under the pointer. The engine reveals on completion.
+            desk.engine.command(Command::Local(LocalCommand::Scan));
+            return;
+        }
         _ => {}
     }
     // The pointer is sampled before this window can come forward and cover the target.

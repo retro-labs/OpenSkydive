@@ -3,7 +3,7 @@
 //! The four input actions, driven through UI Automation patterns on an already verified element.
 
 use openskydive_core::Failure;
-use openskydive_platform::{Input, Performed};
+use openskydive_platform::{Input, Performed, Permit};
 use windows::Win32::UI::Accessibility::{
     IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationScrollPattern,
     IUIAutomationValuePattern, UIA_InvokePatternId, UIA_ScrollPatternId, UIA_ValuePatternId,
@@ -37,20 +37,22 @@ pub fn perform(
     automation: &IUIAutomation,
     element: &IUIAutomationElement,
     input: Input<'_>,
+    permit: &Permit,
 ) -> Result<Performed, Failure> {
     match input {
-        Input::Click => click(element),
-        Input::Type(text) => type_text(element, text),
-        Input::ScrollUp => scroll(automation, element, true),
-        Input::ScrollDown => scroll(automation, element, false),
+        Input::Click => click(element, permit),
+        Input::Type(text) => type_text(element, text, permit),
+        Input::ScrollUp => scroll(automation, element, true, permit),
+        Input::ScrollDown => scroll(automation, element, false, permit),
     }
 }
 
-fn click(element: &IUIAutomationElement) -> Result<Performed, Failure> {
+fn click(element: &IUIAutomationElement, permit: &Permit) -> Result<Performed, Failure> {
     let invoke = uia::pattern::<IUIAutomationInvokePattern>(element, UIA_InvokePatternId)
         .map_err(refused)?
         .ok_or_else(|| Failure::from("控件未接受该操作"))?;
     let before = current_value(element);
+    permit.commit()?;
     uia::invoke(&invoke).map_err(refused)?;
     let after = current_value(element);
     Ok(observed(
@@ -58,7 +60,7 @@ fn click(element: &IUIAutomationElement) -> Result<Performed, Failure> {
     ))
 }
 
-fn type_text(element: &IUIAutomationElement, text: &str) -> Result<Performed, Failure> {
+fn type_text(element: &IUIAutomationElement, text: &str, permit: &Permit) -> Result<Performed, Failure> {
     let not_editable = || Failure::from("仅支持可编辑文本控件");
     let pattern = uia::pattern::<IUIAutomationValuePattern>(element, UIA_ValuePatternId)
         .map_err(refused)?
@@ -74,12 +76,18 @@ fn type_text(element: &IUIAutomationElement, text: &str) -> Result<Performed, Fa
     spliced.extend_from_slice(&old[..start]);
     spliced.extend(text.encode_utf16());
     spliced.extend_from_slice(&old[end..]);
+    permit.commit()?;
     uia::set_value(&pattern, &BSTR::from_wide(&spliced)).map_err(refused)?;
     let changed = uia::value(&pattern).is_ok_and(|after| *after != *old);
     Ok(observed(changed))
 }
 
-fn scroll(automation: &IUIAutomation, element: &IUIAutomationElement, up: bool) -> Result<Performed, Failure> {
+fn scroll(
+    automation: &IUIAutomation,
+    element: &IUIAutomationElement,
+    up: bool,
+    permit: &Permit,
+) -> Result<Performed, Failure> {
     let walker = uia::control_walker(automation).map_err(refused)?;
     let mut candidate = element.clone();
     let mut scroller = None;
@@ -99,6 +107,7 @@ fn scroll(automation: &IUIAutomation, element: &IUIAutomationElement, up: bool) 
     }
     let scroller = scroller.ok_or_else(|| Failure::from("未找到可访问的滚动条"))?;
     let before = uia::vertical_percent(&scroller);
+    permit.commit()?;
     uia::scroll(&scroller, up).map_err(refused)?;
     let after = uia::vertical_percent(&scroller);
     Ok(observed(

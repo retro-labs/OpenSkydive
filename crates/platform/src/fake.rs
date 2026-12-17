@@ -2,10 +2,10 @@
 
 //! A scripted platform for offline tests. It never touches the screen, microphone or input.
 
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 
-use openskydive_core::Failure;
+use openskydive_core::{DesktopAction, Failure};
 
 use crate::{
     BoxFuture, Frame, Heard, Input, Performed, Permissions, Platform, Point, Pointer, Recognizer, Rect, Sink, Sound,
@@ -20,6 +20,7 @@ pub struct Spot {
     pub description: String,
     pub jpeg: Result<Vec<u8>, Failure>,
     pub outcome: Result<Performed, Failure>,
+    pub field: Option<Arc<Mutex<String>>>,
 }
 
 impl Default for Spot {
@@ -35,12 +36,26 @@ impl Default for Spot {
             description: "Offline control".into(),
             jpeg: Ok(vec![0xFF, 0xD8, 0xFF, 0xD9]),
             outcome: Ok(Performed::Observed),
+            field: None,
         }
     }
 }
 
+/// One row in an offline window; its `Spot` models the result of native revalidation.
+pub struct Node {
+    pub name: String,
+    pub role: String,
+    pub depth: usize,
+    pub bounds: Rect,
+    pub actions: Vec<DesktopAction>,
+    pub spot: Spot,
+}
+
 pub struct Fake {
     pub spot: Mutex<Result<Spot, Failure>>,
+    pub controls: Mutex<Vec<Node>>,
+    pub window_id: AtomicU64,
+    pub activity: AtomicU64,
     pub words: Mutex<Result<String, Failure>>,
     pub microphone: Mutex<Result<(), Failure>>,
     pub speaker: Arc<Mutex<Speaker>>,
@@ -60,6 +75,7 @@ pub struct Fake {
 /// What sampled targets share with the test after they were handed to the engine.
 struct Desk {
     inputs: Mutex<Vec<String>>,
+    pending: Mutex<Option<mpsc::Receiver<()>>>,
     sampled: Mutex<Vec<Option<Point>>>,
 }
 
@@ -67,23 +83,30 @@ impl Default for Fake {
     fn default() -> Self {
         Self {
             spot: Mutex::new(Ok(Spot::default())),
+            controls: Mutex::default(),
+            window_id: AtomicU64::new(1),
+            activity: AtomicU64::new(0),
             words: Mutex::new(Ok("TOTAL 12345".into())),
             microphone: Mutex::new(Ok(())),
             speaker: Arc::default(),
             asking: AtomicBool::new(false),
             frame: Mutex::new(Ok(Frame {
                 jpeg: vec![0xFF, 0xD8, 0x01, 0xFF, 0xD9],
-                area: Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 2000.0,
-                    height: 1000.0,
+                screen: crate::Screen {
+                    id: 1,
+                    area: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 2000.0,
+                        height: 1000.0,
+                    },
                 },
             })),
             screen_capture: AtomicBool::new(true),
             accessibility: AtomicBool::new(true),
             desk: Arc::new(Desk {
                 inputs: Mutex::default(),
+                pending: Mutex::default(),
                 sampled: Mutex::default(),
             }),
             wheeled: AtomicI64::new(0),
@@ -102,6 +125,13 @@ impl Fake {
             output: self.clone(),
             permissions: self.clone(),
         }
+    }
+
+    /// Hold the next committed input's result until the sender is dropped.
+    pub fn hold_result(&self) -> mpsc::Sender<()> {
+        let (tx, rx) = mpsc::channel();
+        *self.desk.pending.lock().unwrap() = Some(rx);
+        tx
     }
 
     /// Input actions that reached the platform, as `click`, `type:<text>`, `scrollUp` or `scrollDown`.
@@ -158,6 +188,52 @@ struct FakeTarget {
 }
 
 impl Pointer for Fake {
+    fn activity(&self) -> Result<u64, Failure> { Ok(self.activity.load(Ordering::Relaxed)) }
+
+    fn screen(&self) -> Result<crate::Screen, Failure> {
+        self.frame
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|frame| frame.screen)
+            .map_err(Clone::clone)
+    }
+
+    fn position(&self) -> Result<Point, Failure> {
+        self.spot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|spot| spot.point)
+            .map_err(Clone::clone)
+    }
+
+    fn window(&self, _at: Point) -> Result<crate::WindowTree, Failure> {
+        let controls = self
+            .controls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|node| crate::Control {
+                selection: matches!(node.role.as_str(), "复选框" | "单选按钮"),
+                name: node.name.clone(),
+                role: node.role.clone(),
+                depth: node.depth,
+                bounds: node.bounds,
+                actions: node.actions.clone(),
+                target: Box::new(FakeTarget {
+                    spot: node.spot.clone(),
+                    desk: self.desk.clone(),
+                }),
+            })
+            .collect();
+        Ok(crate::WindowTree {
+            scope: Some(self.window_id.load(Ordering::Relaxed)),
+            title: "离线窗口".into(),
+            controls,
+            truncated: false,
+        })
+    }
     fn sample(&self, at: Option<Point>) -> Result<Box<dyn Target>, Failure> {
         let mut spot = self.spot.lock().unwrap().clone()?;
         self.desk.sampled.lock().unwrap().push(at);
@@ -181,6 +257,24 @@ impl Pointer for Fake {
     }
 }
 
+struct Field(Arc<Mutex<String>>);
+
+impl crate::Editor for Field {
+    fn value(&self) -> Result<String, Failure> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+
+    fn replace(&self, before: &str, text: &str, permit: &crate::Permit) -> Result<Performed, Failure> {
+        let mut current = self.0.lock().unwrap();
+        if *current != before {
+            return Err("输入框内容已变化，请重新预览".into());
+        }
+        permit.commit()?;
+        text.clone_into(&mut current);
+        Ok(Performed::Observed)
+    }
+}
+
 impl Target for FakeTarget {
     fn point(&self) -> Point {
         self.spot.point
@@ -199,14 +293,22 @@ impl Target for FakeTarget {
         Box::pin(async move { jpeg })
     }
 
-    fn perform(&self, input: Input<'_>) -> Result<Performed, Failure> {
+    fn editor(&self) -> Option<Box<dyn crate::Editor>> {
+        Some(Box::new(Field(self.spot.field.clone()?)))
+    }
+    fn perform(&self, input: Input<'_>, permit: &crate::Permit) -> Result<Performed, Failure> {
         let performed = self.spot.outcome.clone()?;
+        permit.commit()?;
         self.desk.inputs.lock().unwrap().push(match input {
             Input::Click => "click".into(),
             Input::Type(text) => format!("type:{text}"),
             Input::ScrollUp => "scrollUp".into(),
             Input::ScrollDown => "scrollDown".into(),
         });
+        let pending = self.desk.pending.lock().unwrap().take();
+        if let Some(pending) = pending {
+            let _ = pending.recv();
+        }
         Ok(performed)
     }
 }

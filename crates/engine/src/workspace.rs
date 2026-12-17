@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 mod live;
+mod local;
 mod playback;
 mod remote;
 
@@ -11,8 +12,9 @@ use std::time::Duration;
 
 use openskydive_core::{
     AgentSession, DesktopAction, DesktopGate, DesktopIntent, Failure, RequestId, SessionBinding, SessionState,
+    ToolStatus,
 };
-use openskydive_platform::{Frame, Heard, Input, Performed, Platform, Point, Rect, Target};
+use openskydive_platform::{Frame, Heard, Input, Performed, Permit, Platform, Point, Rect, Target};
 use serde::Deserialize;
 use serde::de::IntoDeserializer;
 use serde::de::value::{Error as ValueError, StrDeserializer};
@@ -21,8 +23,8 @@ use tokio::task::{AbortHandle, spawn_blocking};
 use tokio::time::{Instant, sleep};
 
 use crate::{
-    Access, Client, Command, Connection, Connector, Keys, Line, Phase, Realtime, RealtimeAccess, RealtimeView,
-    Revision, Said, Shell, TargetView, ToolCall, ToolReply, View,
+    Access, Client, Command, Connection, Connector, Keys, Line, LocalCommand, Phase, Realtime, RealtimeAccess,
+    RealtimeView, Revision, Said, Shell, TargetView, ToolCall, ToolReply, View,
 };
 
 const DEMO_DELAY: Duration = Duration::from_secs(3);
@@ -89,7 +91,8 @@ pub(crate) enum Msg {
         heard: Heard,
     },
     Dismiss(u64),
-    Performed(Result<Performed, Failure>),
+    Local(local::Event),
+    Performed(Arc<Permit>, Result<Performed, Failure>),
     /// Time to decide what the live session heard.
     Settle(u64),
     /// A run of the wheel ended by itself.
@@ -150,6 +153,8 @@ struct Link {
 enum Mode {
     /// Fills the draft until stopped.
     Dictation,
+    /// Mandarin control previews for exactly one local window snapshot.
+    Controls,
     /// Stays open, acts on spoken commands and keeps other words for the draft.
     Live,
     /// Stays open and goes to a realtime model service, which acts through tools.
@@ -228,6 +233,8 @@ pub(crate) struct Workspace {
     connecting: bool,
     locale: String,
     target: Option<Held>,
+    local: Option<local::Panel>,
+    performing: Option<Arc<Permit>>,
     gate: DesktopGate,
     with_image: bool,
     include_target: bool,
@@ -244,7 +251,7 @@ pub(crate) struct Workspace {
     stashed: Option<Option<RealtimeAccess>>,
     /// The session with it, while one is open.
     call: Option<remote::Call>,
-    /// Setting up that session. Dropped, it hangs up even before the service has answered.
+    /// Cancellable service connection or local microphone authorization/startup.
     dialing: Option<AbortHandle>,
     trace: Option<Trace>,
     running: Option<AbortHandle>,
@@ -309,6 +316,8 @@ impl Workspace {
             connecting: false,
             locale: "zh-CN".into(),
             target: None,
+            local: None,
+            performing: None,
             gate: DesktopGate::default(),
             with_image: false,
             include_target: true,
@@ -338,6 +347,7 @@ impl Workspace {
         self.publish();
         while let Some(msg) = inbox.recv().await {
             let open = self.handle(msg);
+            self.check_review();
             self.publish();
             if !open {
                 break;
@@ -355,6 +365,7 @@ impl Workspace {
 
     fn view(&self) -> View {
         View {
+            controls: self.local.as_ref().map(|panel| panel.view.clone()),
             client: self.client,
             title: self.client.title(),
             session_id: self.session.binding().session_id.clone(),
@@ -380,6 +391,7 @@ impl Workspace {
                 model: access.model.clone(),
                 base_url: access.base_url.clone(),
                 acts: access.acts,
+                share_agent_reply: access.share_agent_reply,
                 streaming: matches!(self.voice, Voice::On { mode: Mode::Remote, .. }),
                 sees: self.call.as_ref().is_some_and(|call| call.sees),
                 stream_id: self.stream_id(),
@@ -518,15 +530,17 @@ impl Workspace {
                     }
                 }
             }
-            Msg::Shared { target, result } => match result {
-                Ok(()) => {
-                    if self.target.as_ref().is_some_and(|held| held.id == target) {
-                        self.gate.share(true);
-                        self.status = "已共享给首个读取目标的本机 MCP 连接".into();
+            Msg::Shared { target, result } => {
+                if self.target.as_ref().is_some_and(|held| held.id == target) {
+                    match result {
+                        Ok(()) => {
+                            self.gate.share(true);
+                            self.status = "已共享给首个读取目标的本机 MCP 连接".into();
+                        }
+                        Err(failure) => self.status = failure.0,
                     }
                 }
-                Err(failure) => self.status = failure.0,
-            },
+            }
             Msg::Listening { tag, result } => {
                 // A start that was cancelled drops its microphone here.
                 if let (true, Some(mode)) = (tag == self.voice_tag, self.mode()) {
@@ -538,6 +552,7 @@ impl Workspace {
                             };
                             self.status = match mode {
                                 Mode::Dictation => format!("正在听写，再按 {} 停止", self.keys.voice),
+                                Mode::Controls => "正在听普通话。说「点击保存」「输入北京」或「向下滚动」".into(),
                                 Mode::Live => {
                                     "实时语音已开启。指针放在要滚动的窗口上，说「向下滚动」「快一点」「停」".into()
                                 }
@@ -552,7 +567,9 @@ impl Workspace {
                 }
             }
             Msg::Heard { tag, heard } => {
-                if tag == self.voice_tag {
+                if tag == self.voice_tag && self.mode() == Some(Mode::Controls) {
+                    self.heard_local(heard);
+                } else if tag == self.voice_tag {
                     let live = self.mode() == Some(Mode::Live);
                     match heard {
                         Heard::Voice(speaking) => {
@@ -576,12 +593,25 @@ impl Workspace {
                     self.dismiss();
                 }
             }
-            Msg::Performed(result) => {
+            Msg::Local(event) => self.local_event(event),
+            Msg::Performed(permit, result) => {
+                if !self
+                    .performing
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &permit))
+                {
+                    return true;
+                }
+                self.performing = None;
+                self.finish_step(&result);
                 self.status = match result {
                     Ok(Performed::Observed) => "已执行，观察到控件值变化".into(),
                     Ok(Performed::Accepted) => "控件已接受操作，效果请在原窗口核对".into(),
                     Err(failure) => failure.0,
                 };
+                if self.local.is_some() {
+                    self.status.push_str("。下一步请重新读取窗口");
+                }
             }
             Msg::Settle(tag) => self.settle(tag),
             Msg::Glided { tag, rest } => self.glided(tag, rest),
@@ -598,7 +628,34 @@ impl Workspace {
 
     fn command(&mut self, command: Command) -> bool {
         match command {
+            Command::Local(command) => self.local_command(command),
+            Command::Stop if self.local.is_some() => self.reset_local("本机操作已停止，窗口和待审操作已清除"),
             Command::Stop => self.stop(),
+            Command::Pick if self.local.is_some() => self.pin_local(),
+            Command::ToggleVoice if self.local.is_some() => {
+                let revision = self.local.as_ref().unwrap().view.revision;
+                self.local_command(LocalCommand::Listen {
+                    revision,
+                    enabled: self.mode().is_none(),
+                });
+            }
+            Command::Reject if self.local.is_some() => self.reject_local(),
+            Command::Confirm(intent) if self.local.is_some() => self.confirm_local(intent),
+            Command::Shutdown => {
+                self.local = None;
+                self.stop();
+                self.connector.shutdown();
+                return false;
+            }
+            Command::CheckAccessibility => {
+                self.status = if self.platform.permissions.accessibility(true) {
+                    "辅助功能可用".into()
+                } else {
+                    "请为 OpenSkydive 开启辅助功能并重新取点".into()
+                };
+            }
+            Command::Notice(text) => self.status = text,
+            _ if self.local.is_some() => self.status = "请先切回桌面助手".into(),
             Command::Pick => self.pick(),
             Command::SchedulePick => {
                 let tag = self.tag();
@@ -662,15 +719,11 @@ impl Workspace {
             }
             Command::Confirm(intent) => self.confirm(intent),
             Command::Reject => {
+                if self.reviewing() {
+                    self.cancel_step(ToolStatus::Rejected, "已拒绝操作", true);
+                }
                 self.gate.reject();
                 self.status = "已拒绝操作".into();
-            }
-            Command::CheckAccessibility => {
-                self.status = if self.platform.permissions.accessibility(true) {
-                    "辅助功能可用".into()
-                } else {
-                    "请为 OpenSkydive 开启辅助功能并重新取点".into()
-                };
             }
             Command::CopyMcpConfig => match self.connector.mcp_config() {
                 Some(config) => {
@@ -679,12 +732,6 @@ impl Workspace {
                 }
                 None => self.status = "需要 Node.js 22 或更新版本".into(),
             },
-            Command::Notice(text) => self.status = text,
-            Command::Shutdown => {
-                self.stop();
-                self.connector.shutdown();
-                return false;
-            }
         }
         true
     }
@@ -692,9 +739,13 @@ impl Workspace {
     /// Releases the microphone. Spoken scrolling ends with the session that asked for it,
     /// and the realtime model service is hung up on.
     fn stop_voice(&mut self) {
+        if self.mode() == Some(Mode::Controls) {
+            self.clear_local_speech();
+        }
         self.voice_tag = 0;
         // The microphone goes first: its tap holds the line too.
         self.voice = Voice::Off;
+        self.cancel_step(ToolStatus::Interrupted, "实时语音已结束", false);
         self.call = None;
         abort(&mut self.dialing);
         // A Comni session ends with the choice that stood before it.
@@ -723,26 +774,28 @@ impl Workspace {
         let tag = self.tag();
         self.voice_tag = tag;
         self.voice = Voice::Starting(mode);
-        self.dictation.clear();
+        if mode != Mode::Controls {
+            self.dictation.clear();
+        }
         if mode == Mode::Remote {
             self.dial(tag);
             return;
         }
         let tx = self.tx.clone();
         let start = self.platform.speech.listen(
-            &self.locale,
+            if mode == Mode::Controls { "zh-CN" } else { &self.locale },
             Box::new(move |heard| {
                 if let Some(tx) = tx.upgrade() {
                     let _ = tx.send(Msg::Heard { tag, heard });
                 }
             }),
         );
-        self.spawn(async move {
+        self.dialing = Some(self.spawn(async move {
             Msg::Listening {
                 tag,
                 result: start.await,
             }
-        });
+        }));
     }
 
     /// Ends the Comni session when one runs. Otherwise ends whatever the microphone is on and
@@ -762,8 +815,8 @@ impl Workspace {
     }
 
     fn connect(&mut self, access: Access, done: oneshot::Sender<Result<(), Failure>>) {
-        if self.busy || self.connecting || self.active().is_some() {
-            let _ = done.send(Err("请先停止当前任务".into()));
+        if self.local.is_some() || self.busy || self.connecting || self.active().is_some() {
+            let _ = done.send(Err("请先退出本机操控或停止当前任务".into()));
             return;
         }
         self.connecting = true;
@@ -803,7 +856,7 @@ impl Workspace {
     }
 
     fn submit(&mut self, mut text: String) -> bool {
-        if self.busy || self.connecting || self.sampling || text.trim().is_empty() {
+        if self.local.is_some() || self.busy || self.connecting || self.sampling || text.trim().is_empty() {
             return false;
         }
         if self.active().is_some() && self.client != Client::Demo {
@@ -878,6 +931,7 @@ impl Workspace {
         if self.active() != Some(request) {
             return;
         }
+        self.finish_delegation(request, Some(&result));
         match result {
             Ok(reply) => {
                 self.session.complete(request, reply.clone());
@@ -969,6 +1023,12 @@ impl Workspace {
     }
 
     fn clear_target(&mut self) {
+        if self.executing_remote() {
+            // A committed remote input still owes its caller a native result.
+            self.cancel_step(ToolStatus::Interrupted, "操作已被取代", true);
+        } else if let Some(permit) = self.performing.take() {
+            permit.revoke();
+        }
         self.pick_tag = 0;
         abort(&mut self.capture);
         self.sampling = false;
@@ -1076,6 +1136,7 @@ impl Workspace {
             y: call.y,
             label: call.label,
             text: call.text,
+            expected: None,
         };
         self.propose(&intent)?;
         let text = if action == DesktopAction::Highlight {
@@ -1091,6 +1152,9 @@ impl Workspace {
 
     fn propose(&mut self, intent: &DesktopIntent) -> Result<(), Failure> {
         let refused = || Failure::from("请检查目标、单步模式和待确认操作");
+        if intent.action == DesktopAction::Replace {
+            return Err("替换或清空输入框只能在本机操控中发起".into());
+        }
         let target = self
             .target
             .as_ref()
@@ -1112,6 +1176,14 @@ impl Workspace {
     }
 
     fn confirm(&mut self, intent: DesktopIntent) {
+        if self.performing.is_some() {
+            self.status = "上一步还在执行，请稍后再确认".into();
+            return;
+        }
+        if self.reviewing() && !self.screen_matches() {
+            self.cancel_step(ToolStatus::Stale, "屏幕已切换，请重新观察", true);
+            return;
+        }
         match &self.target {
             None => return,
             Some(held) if held.native.is_none() => {
@@ -1130,16 +1202,32 @@ impl Workspace {
             self.status = "目标已过期，请重新取点".into();
             return;
         };
-        let performed = spawn_blocking(move || {
+        if let Some(call) = &mut self.call {
+            call.approve(&intent.target);
+        }
+        self.perform(native, intent);
+    }
+
+    fn perform(&mut self, native: Box<dyn Target>, intent: DesktopIntent) {
+        self.dispatch(move |permit| {
             let input = match intent.action {
                 DesktopAction::Click => Input::Click,
                 DesktopAction::Type => Input::Type(intent.text.as_deref().unwrap_or_default()),
                 DesktopAction::ScrollUp => Input::ScrollUp,
                 DesktopAction::ScrollDown => Input::ScrollDown,
                 DesktopAction::Highlight => return Err("标注无需执行".into()),
+                DesktopAction::Replace => return Err("替换需要先核对原内容".into()),
             };
-            native.perform(input)
+            native.perform(input, permit)
         });
-        self.spawn(async move { Msg::Performed(performed.await.unwrap_or_else(|_| Err("操作未完成".into()))) });
+    }
+
+    fn dispatch(&mut self, action: impl FnOnce(&Permit) -> Result<Performed, Failure> + Send + 'static) {
+        let permit = Arc::new(Permit::default());
+        self.performing = Some(permit.clone());
+        let dispatch = permit.clone();
+        self.status = "正在核验并执行这一步…".into();
+        let performed = spawn_blocking(move || action(&dispatch));
+        self.spawn(async move { Msg::Performed(permit, performed.await.unwrap_or_else(|_| Err("操作未完成".into()))) });
     }
 }

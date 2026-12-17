@@ -48,6 +48,10 @@ function dial(ctx, url, headers, onMessage, onEnd, limit = ctx.timeout) {
 }
 const sendJson = (link, value) => { if (link?.ws.readyState === OPEN) link.ws.send(JSON.stringify(value)) }
 const tools = setup => setup.tools ?? []
+const outcome = ({ output, error, status, observation, controls }) => ({
+  ...(error === undefined ? { output } : { error }),
+  ...(status && { status }), ...(observation && { observation }), ...(observation && controls && { controls })
+})
 
 function gemini(ctx, setup) {
   const { say, finish } = ctx
@@ -132,9 +136,16 @@ function gemini(ctx, setup) {
   return {
     ready: current.ready,
     audio: data => { if (!switching) sendJson(current, { realtimeInput: { audio: { mimeType: `audio/pcm;rate=${setup.rate}`, data } } }) },
-    frame: data => { if (!switching) sendJson(current, { realtimeInput: { video: { mimeType: 'image/jpeg', data } } }) },
-    result({ call, name, output, error }) {
-      const message = { toolResponse: { functionResponses: [{ id: call, name, response: error === undefined ? { output } : { error } }] } }
+    frame(data) {
+      const message = { realtimeInput: { video: { mimeType: 'image/jpeg', data } } }
+      // Keep the picture paired with a delayed result even during session resumption.
+      if (switching) {
+        if (held.at(-1)?.realtimeInput) held.pop()
+        held.push(message)
+      } else sendJson(current, message)
+    },
+    result({ call, name, ...result }) {
+      const message = { toolResponse: { functionResponses: [{ id: call, name, response: outcome(result) }] } }
       if (switching) held.push(message); else sendJson(current, message)
     }
   }
@@ -145,7 +156,7 @@ function openai(ctx, setup) {
   const base = (setup.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '')
   const url = `${websocketUrl(base)}/realtime?model=${encodeURIComponent(setup.model || 'gpt-realtime-2.1')}`
   let heard = '', reply = '', active = false, wantReply = false, configured = false, images = 0, image, failed = ''
-  const calls = new Set()
+  const calls = new Set(), seen = new Set(), batch = new Set()
   const send = value => sendJson(link, value)
   // At most one response.create per batch of results, and never while a response runs or a call is open.
   const ask = () => {
@@ -188,15 +199,23 @@ function openai(ctx, setup) {
       case 'response.output_item.done': {
         const item = m.item
         if (item?.type !== 'function_call' || item.status !== 'completed') break
+        if (!item.call_id || seen.has(item.call_id)) break
         let args
         try { args = JSON.parse(item.arguments) } catch {}
+        seen.add(item.call_id)
         calls.add(item.call_id)
+        batch.add(item.call_id)
         say({ kind: 'call', call: item.call_id, name: item.name, arguments: plain(args) ? args : {} })
         break
       }
       case 'response.done':
         active = false
-        if (m.response?.status === 'cancelled') reply = ''
+        if (m.response?.status === 'cancelled') {
+          // An earlier completed response can still be awaiting review or its Agent reply.
+          for (const call of batch) if (calls.delete(call)) say({ kind: 'cancel', call })
+          wantReply = false
+        }
+        batch.clear()
         say({ kind: 'turn' }); heard = reply = ''
         ask()
         break
@@ -208,18 +227,19 @@ function openai(ctx, setup) {
   return {
     ready: link.ready,
     audio: audio => send({ type: 'input_audio_buffer.append', audio }),
-    frame(data) {
+    frame(data, observation) {
       const id = `img_${++images}`
       send({ type: 'conversation.item.create', item: { id, type: 'message', role: 'user',
-        content: [{ type: 'input_image', image_url: 'data:image/jpeg;base64,' + data }] } })
+        content: [...(observation ? [{ type: 'input_text', text: `observation=${observation}` }] : []),
+          { type: 'input_image', image_url: 'data:image/jpeg;base64,' + data }] } })
       if (image) send({ type: 'conversation.item.delete', item_id: image })
       image = id
     },
-    result({ call, output, error }) {
+    result({ call, ...result }) {
+      if (!calls.delete(call)) return
       send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: call,
-        output: JSON.stringify(error === undefined ? { output } : { error }) } })
-      calls.delete(call)
-      wantReply = true
+        output: JSON.stringify(outcome(result)) } })
+      wantReply = result.status !== 'interrupted'
       ask()
     }
   }

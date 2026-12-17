@@ -27,6 +27,31 @@ Dictation and system permissions on macOS need the bundled app. On Windows the s
 6. Choose 连接 Agent (Connect Agent). Review the target description and optional image before sending. In single-step mode, a proposal requires one local confirmation. Each execution consumes the target.
 7. `Control+Option+Space` toggles the floating window. `Control+Option+.` stops local work, revokes sharing and requests remote cancellation where available.
 
+## Multi-step live assistance on macOS
+
+Enable click and typing proposals in Settings → Live voice engine. Try asking the model to filter a table to South China and sort by sales in descending order. Confirm each step in the window. After execution, the model receives a result and a refreshed picture when available. An accepted action still needs its effect checked. Speaking up or switching displays invalidates a pending proposal. An input already handed to the system cannot be undone.
+
+For tasks delegated by the live model, the service receives only completion, failure or local stop status by default. You can opt in to sharing the first 500 characters of the agent’s reply in the same settings. Replies to manual submissions and earlier calls are excluded.
+
+## Local controls without an agent
+
+Point at another app's window and press `Control+Option+K` (`Ctrl+Alt+K` on Windows), or open 本机操控 and choose 3 秒后读取 to move there within three seconds. On macOS, grant Accessibility first. Finish any active task or voice session first. Entering this mode clears the assistant's picked target and MCP share. No screenshots, microphone, model or agent connection are needed; control labels and commands stay local.
+
+- Search by label, role (`按钮` for buttons), or original snapshot number (`#3`). Try `点击保存` (click Save), `输入 #3 北京` (insert 北京 into field 3), `向下滚动` (scroll down) or `上滚 #1` (scroll up in area 1). Read-only rows can only be highlighted.
+- Use the arrow keys or select a row to resolve matches. The blue outline and virtual pointer leave the real cursor alone. 跟随指针 tracks the pointer over matching controls; press the pick shortcut to pin one. The action buttons fill in a command for that row.
+- Return previews. Check the window, action and text, then choose 确认执行一次 or press `Ctrl+Return` in the command field. Esc clears the snapshot and revokes pending actions. It cannot undo input already dispatched to the OS.
+- `输入` inserts text. On macOS it will not overwrite an unfocused field that only supports whole-value writes. To edit existing text, use `把城市输入框改成上海` (replace the City field) or `清空城市输入框` (clear it). `删除北京` clears a field only when its entire value is 北京. Check the target before confirming replacement or clearing.
+- Read again after any UI change, after 90 seconds or after one confirmed action. 部分 means only a partial tree was available. Move the panel away from the control if necessary. An accepted action is not proof of the intended effect.
+
+### Voice controls (macOS, Mandarin)
+
+If 语音操控 is disabled, point at the target window and press `Control+Option+K`, or click 3 秒后读取 and move the pointer there. **Once the control list appears**, click 语音操控 or press `Control+Option+R`. Pressing it early shows a reminder, not a queued microphone request. Allow Microphone and Speech Recognition. This uses only on-device Mandarin recognition, regardless of the assistant's dictation language or realtime service. If unavailable, use the keyboard.
+
+- Say `点击保存按钮` (click Save). The pointer previews while you speak. When several controls match, say `第二个` (second match), or `点击三号` (snapshot number 3). `点这个` refers to the selected control. Correct yourself with `点击保存，不对，点击取消`.
+- `输入北京` previews insertion. Before confirming, `改成南京` and `追加南站` revise the proposed insertion. After reading again, `改成南京` or `把输入框的内容改成南京` previews replacing the entire field. Further speech revokes an outstanding review; only manual confirmation can execute it. Conversation stays out of the assistant draft.
+- `滚动窗口` previews a downward scroll; `把窗口往上滚一点` previews scrolling up. Confirm once or explicitly allow continuous scrolling in that one area for up to 15 seconds. A voice pauses it. Say `继续`, `快一点`, `慢一点` or `向上滚动` to resume, change pace or reverse. `停` ends scrolling or withdraws a preview. Use `Control+Option+.` or Esc to stop without waiting for recognition.
+- Toggle the microphone off with the same shortcut. Editing the command, confirming a single action, ending a run, reading again, snapshot expiry or exiting local controls also ends voice control.
+
 ## Local video duplex (macOS)
 
 Open 视频双工. This requires Node.js 22+ and a separate Comni installation (MiniCPM-o 4.5, gateway bound to `127.0.0.1:8006`). If offline, 启动 Comni opens `~/.comni/local/start.command` in Terminal; only do this if you trust that script. Alternatively start the service yourself and refresh. Loading never starts capture.

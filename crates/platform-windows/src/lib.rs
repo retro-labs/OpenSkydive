@@ -14,6 +14,7 @@ mod com;
 mod ocr;
 mod oneshot;
 mod pointer;
+mod tree;
 mod uia;
 
 use std::sync::Arc;
@@ -33,7 +34,9 @@ impl Speech for Windows {
     // On-device dictation on Windows is an open product decision. Reporting it as unsupported,
     // without ever calling the sink or touching the microphone, is the intended behavior.
     fn listen(&self, _locale: &str, _sink: Sink) -> BoxFuture<'static, Result<Box<dyn Send>, Failure>> {
-        Box::pin(async { Err(Failure::from("Windows 版暂不支持本机听写，请直接输入文字")) })
+        Box::pin(async {
+            Err(Failure::from("Windows 版暂不支持本机听写和语音操控，请直接输入文字"))
+        })
     }
 
     // Microphone capture is part of the same open decision. The tap is never called.

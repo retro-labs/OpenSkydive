@@ -8,17 +8,19 @@
 
 #![forbid(unsafe_code)]
 
+mod controls;
 mod realtime;
 mod workspace;
 
 use std::sync::Arc;
 
 use openskydive_core::{DesktopAction, DesktopIntent, Failure};
-use openskydive_platform::{BoxFuture, Platform, Point};
+use openskydive_platform::{BoxFuture, Platform, Point, Rect};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
-pub use realtime::{Line, Listener, Provider, Realtime, RealtimeAccess, Said, Setup, Tool};
+pub use controls::{ControlRow, ControlsView, LocalCommand};
+pub use realtime::{ControlDelta, LiveControl, Line, Listener, Provider, Realtime, RealtimeAccess, Said, Setup, Tool};
 use workspace::{Msg, Workspace};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,6 +165,16 @@ pub trait Shell: Send + Sync {
     /// Brings the window forward because something needs the user's decision.
     fn reveal(&self);
     fn annotate(&self, point: Point, label: &str);
+    /// A numbered virtual pointer, not a system cursor event.
+    fn highlight(&self, bounds: Rect, label: &str) {
+        self.annotate(
+            Point {
+                x: bounds.x + bounds.width / 2.0,
+                y: bounds.y + bounds.height / 2.0,
+            },
+            label,
+        );
+    }
     fn clear_annotation(&self);
     /// Hands back text the engine took but could not deliver.
     fn restore_draft(&self, text: &str);
@@ -184,6 +196,7 @@ pub struct Keys {
 #[serde(tag = "type", content = "value", rename_all = "camelCase")]
 pub enum Command {
     Stop,
+    Local(LocalCommand),
     Pick,
     SchedulePick,
     ClearTarget,
@@ -250,6 +263,7 @@ pub struct RealtimeView {
     pub model: String,
     pub base_url: String,
     pub acts: bool,
+    pub share_agent_reply: bool,
     /// The microphone is going to it right now. Not yet while the call is being set up.
     pub streaming: bool,
     /// So are pictures of the display.
@@ -262,6 +276,7 @@ pub struct RealtimeView {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
+    pub controls: Option<ControlsView>,
     pub client: Client,
     pub title: &'static str,
     pub session_id: String,

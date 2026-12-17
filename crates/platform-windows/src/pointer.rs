@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use openskydive_core::Failure;
-use openskydive_platform::{BoxFuture, Frame, Input, Performed, Point, Pointer, Rect, Target};
+use openskydive_platform::{BoxFuture, Frame, Input, Performed, Permit, Point, Pointer, Rect, Target, WindowTree};
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint};
 use windows::Win32::System::Threading::{
@@ -19,7 +19,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetCursorPos, WHEEL_DELTA, WindowFromPoint};
 use windows::core::{Owned, PWSTR};
 
-use crate::{Windows, action, capture, com, uia};
+use crate::{Windows, action, capture, com, tree, uia};
 
 /// Width and height of the sampled region in logical units, before scaling by the monitor DPI.
 const REGION_WIDTH: f64 = 520.0;
@@ -72,7 +72,7 @@ fn root_window(at: POINT) -> Option<isize> {
     (!root.0.is_null()).then_some(root.0 as isize)
 }
 
-fn executable_name(pid: u32) -> Option<String> {
+pub(crate) fn executable_name(pid: u32) -> Option<String> {
     // SAFETY: opens a handle that `Owned` closes.
     let process = unsafe { Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?) };
     let mut buffer = [0u16; 1024];
@@ -122,7 +122,28 @@ fn region_around(cursor: POINT) -> Result<RECT, Failure> {
     })
 }
 
+fn cursor_position() -> Result<POINT, Failure> {
+    let mut cursor = POINT::default();
+    // SAFETY: `cursor` is valid for writes.
+    unsafe { GetCursorPos(&mut cursor) }.map_err(|_| Failure::from("未找到指针"))?;
+    Ok(cursor)
+}
+
 impl Pointer for Windows {
+    fn activity(&self) -> Result<u64, Failure> { Err("Windows 暂不支持实时接管检测".into()) }
+
+    fn position(&self) -> Result<Point, Failure> {
+        let cursor = cursor_position()?;
+        Ok(Point {
+            x: f64::from(cursor.x),
+            y: f64::from(cursor.y),
+        })
+    }
+
+    fn window(&self, at: Point) -> Result<WindowTree, Failure> {
+        tree::scan(at)
+    }
+
     fn sample(&self, at: Option<Point>) -> Result<Box<dyn Target>, Failure> {
         com::init();
         let cursor = match at {
@@ -130,12 +151,7 @@ impl Pointer for Windows {
                 x: point.x.round() as i32,
                 y: point.y.round() as i32,
             },
-            None => {
-                let mut cursor = POINT::default();
-                // SAFETY: `cursor` is valid for writes.
-                unsafe { GetCursorPos(&mut cursor) }.map_err(|_| Failure::from("未找到指针"))?;
-                cursor
-            }
+            None => cursor_position()?,
         };
         let region = region_around(cursor)?;
         let root = root_window(cursor);
@@ -209,6 +225,10 @@ impl Pointer for Windows {
 
     // Only the realtime model session looks at a whole display, and it cannot start here
     // without a microphone. See `Speech::record` in this crate.
+    fn screen(&self) -> Result<openskydive_platform::Screen, Failure> {
+        Err("Windows 版暂不支持实时模型".into())
+    }
+
     fn look(&self, _edge: u32) -> BoxFuture<'static, Result<Frame, Failure>> {
         Box::pin(async { Err(Failure::from("Windows 版暂不支持实时模型")) })
     }
@@ -255,9 +275,9 @@ impl Target for Sampled {
         capture::capture(self.region_pixels)
     }
 
-    fn perform(&self, input: Input<'_>) -> Result<Performed, Failure> {
+    fn perform(&self, input: Input<'_>, permit: &Permit) -> Result<Performed, Failure> {
         com::init();
         let (control, current) = self.verified()?;
-        action::perform(&control.automation, &current, input)
+        action::perform(&control.automation, &current, input, permit)
     }
 }

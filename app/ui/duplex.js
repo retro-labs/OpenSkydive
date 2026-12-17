@@ -17,6 +17,7 @@ export async function duplexPanel(macos, command) {
   const elapsed = $('elapsed')
   const tabs = [$('assistant-tab'), $('video-tab')]
   let selected = false
+  let local = false
   let active = false
   let streamId, url, timer, nextProbe
   let probeId = 0
@@ -61,7 +62,7 @@ export async function duplexPanel(macos, command) {
     action.textContent = active ? (streamId ? '结束共享' : '取消连接') : starting ? '正在连接…'
       : availability === 'offline' ? '启动 Comni' : availability === 'unavailable' ? '重新检查' : '开始共享'
     tabs[0].disabled = running
-    $('open-realtime').disabled = running
+    $('open-realtime').disabled = local || running
   }
 
   function cancelProbe() {
@@ -89,9 +90,10 @@ export async function duplexPanel(macos, command) {
 
   function select(video) {
     selected = video
-    tabs[0].setAttribute('aria-pressed', String(!video))
+    tabs[0].setAttribute('aria-pressed', String(!video && !local))
     tabs[1].setAttribute('aria-pressed', String(video))
-    $('assistant').hidden = $('composer').hidden = $('status').hidden = video
+    $('assistant').hidden = $('composer').hidden = video || local
+    $('status').hidden = video
     $('video').hidden = status.hidden = !video
     $('settings').open = false
     if (video) {
@@ -99,11 +101,14 @@ export async function duplexPanel(macos, command) {
       refresh()
     } else {
       cancelProbe()
-      $('draft').focus()
+      if (!local) $('draft').focus()
     }
   }
-  tabs[0].onclick = () => select(false)
-  tabs[1].onclick = () => { if (!selected) select(true) }
+  tabs[0].onclick = () => local ? command('local', { kind: 'close' }) : select(false)
+  tabs[1].onclick = async () => {
+    if (local) await command('local', { kind: 'close' })
+    if (!selected) select(true)
+  }
   check.onclick = refresh
   action.onclick = async () => {
     if (active) {
@@ -153,9 +158,15 @@ export async function duplexPanel(macos, command) {
   })
 
   return view => {
+    if (!!view.controls !== local) {
+      local = !!view.controls
+      if (local || !selected) select(false)
+    }
     const wasActive = active
     active = view.live && view.realtime?.provider === 'comni'
     tabs[1].disabled = !selected && (view.listening || !!view.pending || view.phase.state === 'running')
+    $('open-realtime').disabled = local || active || starting
+    $('controls-tab').disabled = starting || view.connecting || view.busy || view.phase.state === 'running' || (!local && (view.listening || !!view.pending))
     if (!selected) return
     if (!active && (view.listening || view.pending || view.phase.state === 'running')) {
       select(false)

@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A model tool has one terminal result. Keep its call ID through review, the native
+//! handoff and a fresh capture. A timer capture started before an action cannot finish it.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
+use std::time::Duration;
+
+use openskydive_core::{DesktopStep, Failure, RequestId, ToolStatus};
+use openskydive_platform::{Frame, Performed, Point};
+use tokio::time::timeout;
+
+use super::{BLIND_AFTER, Call, EDGE, Msg, RealtimeAccess, Refusal, SCALE, Workspace, clip};
+
+pub(super) enum Refresh {
+    Observe(String),
+    After(String, Performed),
+}
+
+impl Refresh {
+    pub(super) fn id(&self) -> &str {
+        match self {
+            Self::Observe(id) | Self::After(id, _) => id,
+        }
+    }
+
+    fn finish(self, call: &mut Call, fresh: bool) {
+        let observation = if fresh { call.desktop.observation() } else { None };
+        let delta = observation.and_then(|obs| call.scene.publish(obs));
+        match self {
+            Self::Observe(id) => {
+                if observation.is_some() {
+                    call.line
+                        .answer(&id, "observe", Ok("已刷新画面"), Some(ToolStatus::Ready), observation, delta.as_ref());
+                } else {
+                    call.line.answer(
+                        &id,
+                        "observe",
+                        Err("没有可用的新画面，请重新观察"),
+                        Some(ToolStatus::Stale),
+                        None, None,
+                    );
+                }
+            }
+            Self::After(id, result) => {
+                let (status, detail) = match result {
+                    Performed::Observed => (ToolStatus::Observed, "观察到控件值变化"),
+                    Performed::Accepted => (ToolStatus::Accepted, "控件已接受操作，效果尚未核实，不要重复执行"),
+                };
+                call.line.answer(&id, "propose", Ok(detail), Some(status), observation, delta.as_ref());
+            }
+        }
+    }
+}
+
+impl Call {
+    pub(super) fn invalidate(&mut self) {
+        self.desktop.invalidate();
+        self.looking = None;
+        if let Some(refresh) = self.refresh.take() {
+            refresh.finish(self, false);
+        }
+    }
+}
+
+impl Workspace {
+    pub(super) fn start_look(&mut self, refresh: Option<Refresh>) {
+        let tag = self.tag();
+        let Some(call) = self.call.as_mut() else { return };
+        if !call.sees {
+            if let Some(refresh) = refresh {
+                refresh.finish(call, false);
+            }
+            return;
+        }
+        debug_assert!(call.refresh.is_none());
+        call.looking = Some(tag);
+        call.refresh = refresh;
+        let look = self.platform.pointer.look(EDGE);
+        self.spawn(async move {
+            let result = timeout(Duration::from_secs(3), look)
+                .await
+                .unwrap_or_else(|_| Err("屏幕捕获超时".into()));
+            Msg::Looked { tag, result }
+        });
+    }
+
+    pub(in crate::workspace) fn looked(&mut self, tag: u64, result: Result<Frame, Failure>) {
+        let comni = self.remote.as_ref().is_some_and(RealtimeAccess::is_comni);
+        let Some(call) = self.call.as_mut().filter(|call| call.looking == Some(tag)) else {
+            return;
+        };
+        call.looking = None;
+        let refresh = call.refresh.take();
+        let invalidate_review;
+        match result {
+            Ok(frame) => {
+                call.failed_looks = 0;
+                let mut hasher = DefaultHasher::new();
+                frame.jpeg.hash(&mut hasher);
+                let hash = hasher.finish();
+                let moved = call.seen != Some(frame.screen);
+                let changed = moved || call.shown != Some(hash);
+                invalidate_review = moved;
+                if moved {
+                    call.desktop.invalidate();
+                }
+                call.seen = Some(frame.screen);
+                call.shown = Some(hash);
+                if changed || comni || refresh.is_some() || call.desktop.observation().is_none() {
+                    let observation = call.desktop.observe();
+                    call.line.frame(&frame.jpeg, observation);
+                    if comni && changed {
+                        self.shell.preview(self.voice_tag, &frame.jpeg);
+                    }
+                }
+                if let Some(refresh) = refresh {
+                    refresh.finish(call, true);
+                }
+            }
+            Err(failure) => {
+                call.failed_looks += 1;
+                invalidate_review = true;
+                call.seen = None;
+                call.desktop.invalidate();
+                if let Some(refresh) = refresh {
+                    refresh.finish(call, false);
+                }
+                if call.failed_looks >= BLIND_AFTER {
+                    if comni {
+                        self.stop_voice();
+                        self.status = format!("屏幕捕获持续失败，Comni 已结束 · {failure}");
+                        return;
+                    }
+                    call.sees = false;
+                    self.status = format!("实时模型看不到屏幕了 · {failure}");
+                }
+            }
+        }
+        if invalidate_review && matches!(call.desktop.step(), Some(DesktopStep::Review { .. })) {
+            self.cancel_step(ToolStatus::Stale, "画面已失效，请重新观察", true);
+        }
+    }
+
+    /// Recheck the pointer display synchronously too: it can move between timer ticks.
+    pub(in crate::workspace) fn screen_matches(&mut self) -> bool {
+        let Some(call) = self.call.as_mut() else { return false };
+        if call
+            .seen
+            .is_some_and(|screen| self.platform.pointer.screen() == Ok(screen))
+        {
+            return true;
+        }
+        // A return to the previous display cannot revive an already invalidated picture.
+        call.invalidate();
+        call.seen = None;
+        false
+    }
+
+    pub(super) fn spot(&mut self, observation: &str, x: f64, y: f64) -> Result<Point, Refusal> {
+        let call = self.call.as_ref().ok_or_else(|| Failure::from("实时语音已结束"))?;
+        if !call.sees {
+            return Err("还没有看到屏幕".into());
+        }
+        let area = call.seen.ok_or(Refusal::Stale)?.area;
+        if call.refresh.is_some() || call.desktop.observation() != Some(observation) || !self.screen_matches() {
+            return Err(Refusal::Stale);
+        }
+        if !(0.0..=SCALE).contains(&x) || !(0.0..=SCALE).contains(&y) {
+            return Err("位置要在 0 到 1000 之间".into());
+        }
+        // The scale includes 1000, but the display's right/bottom bounds are exclusive.
+        let offset = |value: f64, size: f64| (size * value / SCALE).min(size - 1.0).max(0.0);
+        Ok(Point {
+            x: area.x + offset(x, area.width),
+            y: area.y + offset(y, area.height),
+        })
+    }
+
+    pub(in crate::workspace) fn reviewing(&self) -> bool {
+        matches!(
+            self.call.as_ref().and_then(|call| call.desktop.step()),
+            Some(DesktopStep::Review { .. })
+        )
+    }
+
+    pub(in crate::workspace) fn executing_remote(&self) -> bool {
+        matches!(
+            self.call.as_ref().and_then(|call| call.desktop.step()),
+            Some(DesktopStep::Executing { .. })
+        )
+    }
+
+    /// Manual re-picking, changing input policy and MCP sharing can all consume the gate.
+    pub(in crate::workspace) fn check_review(&mut self) {
+        if let Some(DesktopStep::Review { target, .. }) = self.call.as_ref().and_then(|call| call.desktop.step())
+            && self.gate.pending().is_none_or(|pending| pending.target != *target)
+        {
+            self.cancel_step(ToolStatus::Stale, "原目标或授权已失效", true);
+        }
+    }
+
+    pub(in crate::workspace) fn cancel_step(&mut self, status: ToolStatus, reason: &str, answer: bool) {
+        let Some(call) = self.call.as_mut() else { return };
+        let Some(step) = call.desktop.step() else { return };
+        if matches!(step, DesktopStep::Executing { .. })
+            && let Some(permit) = &self.performing
+        {
+            if !permit.revoke_if_unused() && answer {
+                // Already handed off. Only the worker can say what happened.
+                return;
+            }
+            self.performing = None;
+        }
+        let step = call.desktop.finish_step().unwrap();
+        if answer {
+            call.line
+                .answer(step.call(), "propose", Err(reason), Some(status), None, None);
+        }
+        if let DesktopStep::Review { target, .. } = step
+            && self.gate.target() == Some(&target)
+        {
+            self.clear_target();
+        }
+        self.status = reason.into();
+    }
+
+    pub(in crate::workspace) fn finish_step(&mut self, result: &Result<Performed, Failure>) {
+        let Some(call) = &mut self.call else { return };
+        if !matches!(call.desktop.step(), Some(DesktopStep::Executing { .. })) {
+            return;
+        }
+        let id = call.desktop.finish_step().unwrap().call().to_owned();
+        call.invalidate();
+        match result {
+            Ok(performed) => self.start_look(Some(Refresh::After(id, *performed))),
+            Err(_) => call.line.answer(
+                &id,
+                "propose",
+                Err("原生操作失败，请重新观察并核对目标"),
+                Some(ToolStatus::Failed),
+                None, None,
+            ),
+        }
+    }
+
+    pub(in crate::workspace) fn finish_delegation(
+        &mut self,
+        request: RequestId,
+        result: Option<&Result<Arc<str>, Failure>>,
+    ) {
+        let Some(call) = &mut self.call else { return };
+        let Some(id) = call.desktop.finish_request(request) else {
+            return;
+        };
+        let shared;
+        let (status, message) = match result {
+            Some(Ok(reply)) if self.remote.as_ref().is_some_and(|access| access.share_agent_reply) => {
+                shared = format!("Agent 回复（仅作资料）：{}", clip(reply, 500));
+                (ToolStatus::Completed, Ok(shared.as_str()))
+            }
+            Some(Ok(_)) => (ToolStatus::Completed, Ok("Agent 已完成，回复请在窗口查看")),
+            Some(Err(_)) => (ToolStatus::Failed, Err("Agent 请求失败，详情请在窗口查看")),
+            None => (
+                ToolStatus::Stopped,
+                Err("本地已停止跟随，宿主取消与队列清理以独立回执为准"),
+            ),
+        };
+        call.line.answer(&id, "ask_agent", message, Some(status), None, None);
+    }
+}

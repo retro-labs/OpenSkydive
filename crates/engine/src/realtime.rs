@@ -6,7 +6,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use openskydive_core::Failure;
+use openskydive_core::{Failure, ToolStatus};
 use openskydive_platform::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -52,6 +52,11 @@ pub struct RealtimeAccess {
     /// Whether the model may propose clicks and typing. Each one still waits for the user.
     #[serde(default)]
     pub acts: bool,
+    /// Only applies to tasks this very call delegated. Default to status only.
+    #[serde(default)]
+    pub share_agent_reply: bool,
+    #[serde(default)]
+    pub share_controls: bool,
 }
 
 impl RealtimeAccess {
@@ -63,6 +68,8 @@ impl RealtimeAccess {
             model: String::new(),
             base_url: String::new(),
             acts: false,
+            share_agent_reply: false,
+        share_controls: false,
         }
     }
 
@@ -132,15 +139,36 @@ pub trait Realtime: Send + Sync {
     fn open(&self, setup: Setup, listener: Listener) -> BoxFuture<'static, Result<Arc<dyn Line>, Failure>>;
 }
 
+/// Only actionable controls and their labels. Never serialize native targets or field values.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveControl {
+    pub id: String, pub role: String, pub name: String, pub x: u16, pub y: u16,
+    pub actions: Vec<openskydive_core::DesktopAction>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlDelta {
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub base: Option<String>, pub partial: bool, pub upsert: Vec<LiveControl>, pub removed: Vec<String>,
+}
+
 /// An open session. Dropping the last handle hangs up, after which the listener is not
 /// called again. Nothing here waits for the service.
 pub trait Line: Send + Sync {
     /// 16-bit mono at the provider's [`Provider::rate`].
     fn audio(&self, samples: &[i16]);
     /// A JPEG of the display. Comni gets one about every second, changed or not.
-    fn frame(&self, jpeg: &[u8]);
+    fn frame(&self, jpeg: &[u8], observation: &str);
     /// Return output sample credits and optionally cancel the connector's waiting speech.
     fn played(&self, samples: usize, interrupt: bool);
     /// The outcome of a [`Said::Call`]: what happened, or why it did not.
-    fn answer(&self, call: &str, name: &str, outcome: Result<&str, &str>);
+    fn answer(
+        &self,
+        call: &str,
+        name: &str,
+        outcome: Result<&str, &str>,
+        status: Option<ToolStatus>,
+        observation: Option<&str>,
+        controls: Option<&ControlDelta>,
+    );
 }

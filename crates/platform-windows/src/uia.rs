@@ -4,13 +4,13 @@
 //! interface reference that is alive for the call, with out-parameters owned by the bindings, so
 //! the only precondition is that the calling thread is in a COM apartment (see `com::init`).
 
-use windows::Win32::Foundation::{E_NOINTERFACE, POINT, RECT};
+use windows::Win32::Foundation::{E_NOINTERFACE, HWND, POINT, RECT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationScrollPattern,
-    IUIAutomationTextPattern, IUIAutomationTreeWalker, IUIAutomationValuePattern, ScrollAmount_NoAmount,
-    ScrollAmount_SmallDecrement, ScrollAmount_SmallIncrement, TextPatternRangeEndpoint_End,
-    TextPatternRangeEndpoint_Start, UIA_PATTERN_ID, UIA_TextPatternId,
+    CUIAutomation, IUIAutomation, IUIAutomation6, IUIAutomationElement, IUIAutomationInvokePattern,
+    IUIAutomationScrollPattern, IUIAutomationTextPattern, IUIAutomationTreeWalker, IUIAutomationValuePattern,
+    ScrollAmount_NoAmount, ScrollAmount_SmallDecrement, ScrollAmount_SmallIncrement, TextPatternRangeEndpoint_End,
+    TextPatternRangeEndpoint_Start, UIA_CONTROLTYPE_ID, UIA_PATTERN_ID, UIA_TextPatternId,
 };
 use windows::core::{BSTR, Error, Interface, Result};
 
@@ -22,6 +22,29 @@ pub fn automation() -> Result<IUIAutomation> {
 pub fn element_at(automation: &IUIAutomation, point: POINT) -> Option<IUIAutomationElement> {
     // SAFETY: see module docs.
     unsafe { automation.ElementFromPoint(point) }.ok()
+}
+
+pub fn element_from_handle(automation: &IUIAutomation, window: HWND) -> Result<IUIAutomationElement> {
+    // SAFETY: see module docs. The window handle is only looked up, never dereferenced.
+    unsafe { automation.ElementFromHandle(window) }
+}
+
+/// Bounds every cross-process call of `automation` to `millis` and returns the previous limit
+/// for [`restore_call_limit`]. `None` when the system cannot set one, in which case nothing changed.
+pub fn limit_calls(automation: &IUIAutomation, millis: u32) -> Option<u32> {
+    let limited = automation.cast::<IUIAutomation6>().ok()?;
+    // SAFETY: see module docs.
+    let previous = unsafe { limited.TransactionTimeout() }.ok()?;
+    // SAFETY: see module docs.
+    unsafe { limited.SetTransactionTimeout(millis) }.ok()?;
+    Some(previous)
+}
+
+pub fn restore_call_limit(automation: &IUIAutomation, millis: u32) {
+    if let Ok(limited) = automation.cast::<IUIAutomation6>() {
+        // SAFETY: see module docs. A failure leaves the shorter limit, which only makes calls fail sooner.
+        let _ = unsafe { limited.SetTransactionTimeout(millis) };
+    }
 }
 
 pub fn same_element(automation: &IUIAutomation, a: &IUIAutomationElement, b: &IUIAutomationElement) -> bool {
@@ -47,19 +70,44 @@ pub fn bounds(element: &IUIAutomationElement) -> Option<RECT> {
     unsafe { element.CurrentBoundingRectangle() }.ok()
 }
 
+/// The element's name, empty when it has none or cannot be read.
+pub fn name(element: &IUIAutomationElement) -> String {
+    // SAFETY: see module docs.
+    unsafe { element.CurrentName() }.map_or_else(|_| String::new(), |name| name.to_string())
+}
+
+/// The control type as the system words it in the user's language, empty when unreadable.
+pub fn localized_type(element: &IUIAutomationElement) -> String {
+    // SAFETY: see module docs.
+    unsafe { element.CurrentLocalizedControlType() }.map_or_else(|_| String::new(), |kind| kind.to_string())
+}
+
 /// Localized control type and name joined with ` · `, at most 140 characters.
 pub fn caption(element: &IUIAutomationElement) -> String {
-    // SAFETY: see module docs.
-    let kind = unsafe { element.CurrentLocalizedControlType() };
-    // SAFETY: see module docs.
-    let name = unsafe { element.CurrentName() };
-    let parts: Vec<String> = [kind, name]
-        .into_iter()
-        .filter_map(|part| part.ok())
-        .map(|part| part.to_string())
-        .filter(|part| !part.is_empty())
-        .collect();
+    caption_of(&localized_type(element), &name(element))
+}
+
+/// [`caption`] for a type and name that were already read.
+pub fn caption_of(kind: &str, name: &str) -> String {
+    let parts: Vec<&str> = [kind, name].into_iter().filter(|part| !part.is_empty()).collect();
     parts.join(" · ").chars().take(140).collect()
+}
+
+pub fn control_type(element: &IUIAutomationElement) -> Option<UIA_CONTROLTYPE_ID> {
+    // SAFETY: see module docs.
+    unsafe { element.CurrentControlType() }.ok()
+}
+
+/// Fails closed: an element whose flag cannot be read is treated as not visible.
+pub fn is_offscreen(element: &IUIAutomationElement) -> bool {
+    // SAFETY: see module docs.
+    unsafe { element.CurrentIsOffscreen() }.map_or(true, |flag| flag.as_bool())
+}
+
+/// Fails closed: an element whose flag cannot be read is treated as disabled.
+pub fn is_enabled(element: &IUIAutomationElement) -> bool {
+    // SAFETY: see module docs.
+    unsafe { element.CurrentIsEnabled() }.is_ok_and(|flag| flag.as_bool())
 }
 
 /// `Ok(None)` when the element does not support the pattern; other errors are real refusals.
@@ -136,6 +184,16 @@ pub fn control_walker(automation: &IUIAutomation) -> Result<IUIAutomationTreeWal
 pub fn parent(walker: &IUIAutomationTreeWalker, element: &IUIAutomationElement) -> Option<IUIAutomationElement> {
     // SAFETY: see module docs.
     unsafe { walker.GetParentElement(element) }.ok()
+}
+
+pub fn first_child(walker: &IUIAutomationTreeWalker, element: &IUIAutomationElement) -> Option<IUIAutomationElement> {
+    // SAFETY: see module docs.
+    unsafe { walker.GetFirstChildElement(element) }.ok()
+}
+
+pub fn next_sibling(walker: &IUIAutomationTreeWalker, element: &IUIAutomationElement) -> Option<IUIAutomationElement> {
+    // SAFETY: see module docs.
+    unsafe { walker.GetNextSiblingElement(element) }.ok()
 }
 
 pub fn vertically_scrollable(pattern: &IUIAutomationScrollPattern) -> bool {

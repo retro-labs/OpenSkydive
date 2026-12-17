@@ -81,7 +81,40 @@ nav button[aria-pressed=true] { color: var(--ink) }
 .menu-body button { border-radius: 9px; background: none; box-shadow: none }
 .menu-body button:hover { background: var(--accent); color: white }
 .menu-body select { margin-left: auto }
-#assistant, #video, #review { background: var(--surface); box-shadow: var(--edge); border-radius: 19px; padding: 0 16px }
+#assistant, #video, #review, #controls { background: var(--surface); box-shadow: var(--edge); border-radius: 19px; padding: 0 16px }
+nav button { padding-inline: 11px }
+#controls { padding-block: 13px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px }
+#controls > .row > svg { width: 22px; height: 22px; color: var(--accent) }
+#local-intro { border-top: 1px solid var(--line); padding-top: 12px; line-height: 1.65; overflow-wrap: anywhere }
+#local-status { font-size: 14px; user-select: text }
+#local-intro p { margin: 5px 0 0 }
+#local-work { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr) }
+body:not(.mac) .mac-voice { display: none }
+#local-speech { border-top: 1px solid var(--line); padding-top: 10px; gap: 10px }
+#local-mic { gap: 5px; padding-inline: 10px }
+#local-mic[aria-pressed=true] { background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); box-shadow: none }
+#local-mic[aria-pressed=true] + #local-heard { font-size: 13px; color: var(--ink); user-select: text }
+#local-run { display: grid; gap: 4px; padding: 6px 2px }
+#local-work:has(#local-run:not([hidden])) > :is(.search-bar, #matches, #local-actions, #local-empty) { display: none }
+.search-bar { border-radius: 10px; background: var(--well); color: var(--muted); padding: 2px 10px }
+.search-bar:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 50%, transparent) }
+.search-bar #local-query { background: transparent; color: var(--ink); box-shadow: none; outline: none; padding: 0; font-size: 14px }
+#matches { max-height: 184px; overflow-y: auto; overscroll-behavior: contain }
+#matches [role=option] { display: flex; align-items: center; min-height: 35px; padding: 4px 10px; border-radius: 8px; gap: 10px }
+#matches [role=option]:hover { background: var(--well) }
+#matches [aria-selected=true], #matches [aria-selected=true]:hover { background: color-mix(in srgb, var(--accent) 16%, transparent) }
+#matches [aria-selected=true] { font-weight: 590 }
+#matches .number { width: 36px; font-variant-numeric: tabular-nums }
+#matches .level { color: var(--muted); font-size: 12px; margin-right: 6px }
+#local-empty { padding-block: 18px; text-align: center }
+#local-actions { border-top: 1px solid var(--line); padding-top: 10px }
+#local-actions button { padding-inline: 11px }
+#follow[aria-pressed=true] { background: var(--accent); color: white }
+#review-action { max-width: 48%; overflow-wrap: anywhere }
+#review:has(#continuous:not([hidden])) { flex-wrap: wrap }
+#review:has(#continuous:not([hidden])) #review-action { flex-basis: 100%; max-width: 100% }
+#review:has(#continuous:not([hidden])) #review-text:empty { display: none }
+#review:has(#continuous:not([hidden])) #reject { margin-inline-start: auto }
 #assistant > * { padding-block: 13px }
 #assistant > * + * { border-top: 1px solid var(--line) }
 .account, #pick-bar { gap: 12px }

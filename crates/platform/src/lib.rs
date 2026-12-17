@@ -14,8 +14,9 @@ mod voice;
 
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use openskydive_core::Failure;
+use openskydive_core::{DesktopAction, Failure};
 
 pub use resample::Resampler;
 pub use voice::VoiceGate;
@@ -40,13 +41,20 @@ pub struct Rect {
     pub height: f64,
 }
 
+/// Geometry plus an opaque, platform-local display identity. No OS handles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Screen {
+    pub id: u64,
+    pub area: Rect,
+}
+
 /// A picture of one display.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
     pub jpeg: Vec<u8>,
     /// The part of the desktop it shows, in the space of [`Point`]. A position in the picture
     /// maps onto it proportionally.
-    pub area: Rect,
+    pub screen: Screen,
 }
 
 /// One input action on the sampled control. Annotations never reach the platform.
@@ -67,7 +75,44 @@ pub enum Performed {
     Accepted,
 }
 
+/// One bounded traversal of the external window at a point. In tree order; only
+/// labels, never editable values. A fresh read invalidates all previous numbers.
+pub struct WindowTree {
+    /// Opaque local window identity for live review. Unavailable on Windows.
+    pub scope: Option<u64>,
+    pub title: String,
+    pub controls: Vec<Control>,
+    pub truncated: bool,
+}
+
+/// A visible node. Its native identity is retained from traversal through review,
+/// never reconstructed from the row number or by blindly sampling its center.
+pub struct Control {
+    /// Native selection control eligible for a user-limited sequence of clicks.
+    pub selection: bool,
+    pub name: String,
+    pub role: String,
+    pub depth: usize,
+    pub bounds: Rect,
+    /// Supported inputs only. Every listed node can also be highlighted.
+    pub actions: Vec<DesktopAction>,
+    pub target: Box<dyn Target>,
+}
+
+/// Visit at most this many nodes (including skipped containers) per scan.
+pub const TREE_LIMIT: usize = 512;
+pub const TREE_DEPTH: usize = 24;
+
 pub trait Pointer: Send + Sync {
+    /// Cheap position only, no accessibility lookup or screen capture.
+    fn position(&self) -> Result<Point, Failure>;
+    /// Recheck the pointer display immediately before using a picture. Windows has no
+    /// whole-screen live capture yet and cannot resolve a live picture there.
+    fn screen(&self) -> Result<Screen, Failure>;
+    /// Hardware input counter only, never keystrokes. Windows lacks live input monitoring.
+    fn activity(&self) -> Result<u64, Failure>;
+    /// The window under `at`, excluding our windows and password fields. May block.
+    fn window(&self, at: Point) -> Result<WindowTree, Failure>;
     /// Samples what is under `at` right now, or under the pointer when `None`. Refuses
     /// password fields and this application's own windows. Without an accessible control the
     /// target is position only.
@@ -80,6 +125,44 @@ pub trait Pointer: Send + Sync {
     fn look(&self, edge: u32) -> BoxFuture<'static, Result<Frame, Failure>>;
 }
 
+/// Confirmation precedes potentially slow native validation. Stop can still
+/// revoke an action up to the final handoff to the operating system.
+#[derive(Default)]
+pub struct Permit {
+    spent: AtomicBool,
+    check: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl Permit {
+    /// Automatic inputs must recheck their scope after any slow native validation.
+    pub fn guarded(check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self { check: Some(Box::new(check)), ..Self::default() }
+    }
+
+    pub fn revoke(&self) {
+        self.spent.store(true, Ordering::Release);
+    }
+
+    /// True only if the worker had not yet handed the input to the OS.
+    pub fn revoke_if_unused(&self) -> bool {
+        !self.spent.swap(true, Ordering::AcqRel)
+    }
+
+    pub fn commit(&self) -> Result<(), Failure> {
+        if self.check.as_ref().is_some_and(|valid| !valid()) || self.spent.swap(true, Ordering::AcqRel) {
+            return Err("操作授权已失效".into());
+        }
+        Ok(())
+    }
+}
+
+/// Only an explicitly selected non-secret field in a local window may offer this.
+/// Read on a worker for review; check the same field and value again before writing.
+pub trait Editor: Send {
+    fn value(&self) -> Result<String, Failure>;
+    fn replace(&self, before: &str, text: &str, permit: &Permit) -> Result<Performed, Failure>;
+}
+
 /// A sampled pointer position that keeps its native window and control until dropped.
 pub trait Target: Send {
     fn point(&self) -> Point;
@@ -88,9 +171,14 @@ pub trait Target: Send {
     fn description(&self) -> &str;
     /// JPEG of [`Target::region`] without this application's windows.
     fn capture(&self) -> BoxFuture<'static, Result<Vec<u8>, Failure>>;
+    /// Obtains a handle only; scanning and pointing must not read editable values.
+    fn editor(&self) -> Option<Box<dyn Editor>> {
+        None
+    }
     /// Performs one action if the window, control identity, bounds and caption still match
     /// the sample and the control is not a password field. May block on the target application.
-    fn perform(&self, input: Input<'_>) -> Result<Performed, Failure>;
+    /// Commit `permit` immediately before issuing the native input.
+    fn perform(&self, input: Input<'_>, permit: &Permit) -> Result<Performed, Failure>;
 }
 
 pub trait Recognizer: Send + Sync {
@@ -121,7 +209,8 @@ pub enum Sound {
 pub type Tap = Box<dyn Fn(Sound) + Send + Sync>;
 
 pub trait Speech: Send + Sync {
-    /// Starts on-device dictation for a BCP 47 locale. Resolves once the microphone runs.
+    /// Starts on-device streaming recognition for a BCP 47 locale. Resolves once the
+    /// microphone runs. Currently unavailable on Windows, including local voice controls.
     /// Dropping the returned value stops capture, after which the sink is not called again.
     fn listen(&self, locale: &str, sink: Sink) -> BoxFuture<'static, Result<Box<dyn Send>, Failure>>;
     /// Opens the microphone without recognizing anything and delivers what it picks up at

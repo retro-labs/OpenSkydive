@@ -6,11 +6,13 @@
 
 #![forbid(unsafe_code)]
 
+mod desktop;
 mod gate;
 mod intent;
 mod session;
 pub mod speech;
 
+pub use desktop::{ClickGrant, DesktopSession, DesktopStep, ToolStatus};
 pub use gate::DesktopGate;
 pub use intent::{DesktopAction, DesktopIntent};
 pub use session::{AgentRequest, AgentSession, RequestId, SessionBinding, SessionState};

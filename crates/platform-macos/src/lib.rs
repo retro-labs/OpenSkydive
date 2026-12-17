@@ -11,6 +11,7 @@ mod oneshot;
 mod permissions;
 mod pointer;
 mod speech;
+mod tree;
 mod vision;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
