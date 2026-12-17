@@ -17,8 +17,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use openskydive_core::{Failure, ToolStatus};
 use openskydive_engine::{
-    Access, ControlDelta, Connection, Connector, HostSession, Line, Listener, Provider, Realtime, Revision, Said, Setup, Tool,
-    ToolCall, ToolReply,
+    Access, Connection, Connector, ControlDelta, HostSession, Line, Listener, Provider, Realtime, Revision, Said,
+    Setup, Tool, ToolCall, ToolReply,
 };
 use openskydive_platform::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -173,8 +173,13 @@ type Waiters = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Incoming, Failur
 /// Who hears each open realtime session, by session id.
 type Listeners = Mutex<HashMap<String, Arc<dyn Fn(Said) + Send + Sync>>>;
 
+// Bound queued real-time payloads by bytes without making a microphone callback wait
+// or dropping a picture while still sending the matching tool result.
+const STREAM_BUDGET: usize = 4 * 1024 * 1024;
+type Outgoing = (String, Option<tokio::sync::OwnedSemaphorePermit>);
 struct Process {
-    lines: mpsc::UnboundedSender<String>,
+    lines: mpsc::UnboundedSender<Outgoing>,
+    stream_budget: Arc<tokio::sync::Semaphore>,
     waiting: Waiters,
 }
 
@@ -311,7 +316,7 @@ impl Bridge {
                 };
                 let (done, answer) = oneshot::channel();
                 process.waiting.lock().unwrap().insert(id, done);
-                process.lines.send(line).map_err(|_| exited())?;
+                process.lines.send((line, None)).map_err(|_| exited())?;
                 answer
             };
             answer.await.map_err(|_| exited())?
@@ -322,9 +327,41 @@ impl Bridge {
 impl Inner {
     /// Writes a line that expects no answer, when the connector runs. It is not started for one.
     fn note(&self, note: &Note<'_>) {
-        if let (Ok(line), Some(process)) = (serde_json::to_string(note), &*self.process.lock().unwrap()) {
-            let _ = process.lines.send(line);
+        let Ok(line) = serde_json::to_string(note) else { return };
+        let slot = self.process.lock().unwrap();
+        let Some(process) = slot.as_ref() else {
+            return;
+        };
+        let session = match note {
+            Note::Hangup { .. } => {
+                let _ = process.lines.send((line, None));
+                return;
+            }
+            Note::Audio { session, .. }
+            | Note::Frame { session, .. }
+            | Note::Played { session, .. }
+            | Note::Result { session, .. } => *session,
+        };
+        // A dropped picture closes the stream immediately. A smaller matching result
+        // must not slip through while the engine is still processing the close event.
+        let mut listeners = self.listeners.lock().unwrap();
+        if !listeners.contains_key(session) {
+            return;
         }
+        let Ok(permit) = process
+            .stream_budget
+            .clone()
+            .try_acquire_many_owned(line.len().min(STREAM_BUDGET + 1) as u32)
+        else {
+            let notify = listeners.remove(session);
+            drop(listeners);
+            drop(slot);
+            if let Some(notify) = notify {
+                notify(Said::Closed(Some("实时连接器积压过多，通话已结束".into())));
+            }
+            return;
+        };
+        let _ = process.lines.send((line, Some(permit)));
     }
 
     /// Passes a realtime event to whoever opened its session.
@@ -364,10 +401,10 @@ impl Inner {
             .map_err(|error| Failure(format!("无法启动连接器 · {error}")))?;
         let (mut input, output) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
 
-        let (lines, mut outgoing) = mpsc::unbounded_channel::<String>();
+        let (lines, mut outgoing) = mpsc::unbounded_channel::<Outgoing>();
         tokio::spawn(async move {
             // Ends when every sender is gone, which closes the child's input.
-            while let Some(mut line) = outgoing.recv().await {
+            while let Some((mut line, _budget)) = outgoing.recv().await {
                 line.push('\n');
                 if input.write_all(line.as_bytes()).await.is_err() {
                     break;
@@ -376,14 +413,18 @@ impl Inner {
         });
         let waiting = Waiters::default();
         tokio::spawn(self.clone().read(child, output, lines.downgrade(), waiting.clone()));
-        Ok(Process { lines, waiting })
+        Ok(Process {
+            lines,
+            waiting,
+            stream_budget: Arc::new(tokio::sync::Semaphore::new(STREAM_BUDGET)),
+        })
     }
 
     async fn read(
         self: Arc<Self>,
         mut child: Child,
         output: ChildStdout,
-        lines: mpsc::WeakUnboundedSender<String>,
+        lines: mpsc::WeakUnboundedSender<Outgoing>,
         waiting: Waiters,
     ) {
         let mut reader = BufReader::new(output);
@@ -406,7 +447,7 @@ impl Inner {
                 let lines = lines.clone();
                 tokio::spawn(async move {
                     if let (Some(line), Some(lines)) = (answer(incoming, handler).await, lines.upgrade()) {
-                        let _ = lines.send(line);
+                        let _ = lines.send((line, None));
                     }
                 });
             } else if let Some(waiter) = incoming.id.as_ref().and_then(|id| waiting.lock().unwrap().remove(id)) {
@@ -642,6 +683,46 @@ mod tests {
 
     use super::{Dial, Envelope, Incoming, Note, said};
 
+    #[test]
+    fn a_stalled_connector_bounds_media_and_closes_only_the_congested_session() {
+        use std::sync::{Arc, Mutex};
+        let bridge = super::Bridge::new(std::path::PathBuf::new());
+        let (lines, mut queue) = tokio::sync::mpsc::unbounded_channel();
+        *bridge.0.process.lock().unwrap() = Some(super::Process {
+            lines,
+            waiting: Default::default(),
+            stream_budget: Arc::new(tokio::sync::Semaphore::new(80)),
+        });
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let closed = events.clone();
+        bridge
+            .0
+            .listeners
+            .lock()
+            .unwrap()
+            .insert("s1".into(), Arc::new(move |s| closed.lock().unwrap().push(s)));
+        for _ in 0..3 {
+            bridge.0.note(&Note::Audio {
+                session: "s1",
+                data: "AAAA".into(),
+            });
+        }
+        assert!(matches!(events.lock().unwrap().as_slice(), [Said::Closed(Some(_))]));
+        assert!(queue.try_recv().unwrap().0.contains("audio"));
+        // Space is available again, but s1 cannot send any more media or results.
+        bridge.0.listeners.lock().unwrap().insert("s2".into(), Arc::new(|_| {}));
+        for session in ["s1", "s2"] {
+            bridge.0.note(&Note::Audio {
+                session,
+                data: "AAAA".into(),
+            });
+        }
+        bridge.0.note(&Note::Hangup { session: "s1" });
+        assert!(queue.try_recv().unwrap().0.contains("s2"));
+        assert!(queue.try_recv().unwrap().0.contains("hangup"));
+        assert!(queue.try_recv().is_err());
+    }
+
     #[derive(Deserialize)]
     struct Sample {
         valid: bool,
@@ -824,10 +905,38 @@ mod tests {
                 output: Some("Agent 已完成"),
                 error: None,
             }),
-            note(Note::Result {session:"s1",call:"read",name:"observe",status:Some(openskydive_core::ToolStatus::Ready),observation:Some("1.0.3"),controls:Some(&openskydive_engine::ControlDelta {
-                base:Some("1.0.2".into()),partial:false,removed:vec!["c1".into()],upsert:vec![openskydive_engine::LiveControl{id:"c2".into(),role:"复选框".into(),name:"华南区".into(),x:200,y:400,actions:vec![openskydive_core::DesktopAction::Click]}]
-            }),output:Some("已刷新画面"),error:None}),
-            note(Note::Result {session:"s1",call:"bg",name:"ask_agent",status:Some(openskydive_core::ToolStatus::Running),observation:None,controls:None,output:Some("job-1"),error:None}),
+            note(Note::Result {
+                session: "s1",
+                call: "read",
+                name: "observe",
+                status: Some(openskydive_core::ToolStatus::Ready),
+                observation: Some("1.0.3"),
+                controls: Some(&openskydive_engine::ControlDelta {
+                    base: Some("1.0.2".into()),
+                    partial: false,
+                    removed: vec!["c1".into()],
+                    upsert: vec![openskydive_engine::LiveControl {
+                        id: "c2".into(),
+                        role: "复选框".into(),
+                        name: "华南区".into(),
+                        x: 200,
+                        y: 400,
+                        actions: vec![openskydive_core::DesktopAction::Click],
+                    }],
+                }),
+                output: Some("已刷新画面"),
+                error: None,
+            }),
+            note(Note::Result {
+                session: "s1",
+                call: "bg",
+                name: "ask_agent",
+                status: Some(openskydive_core::ToolStatus::Running),
+                observation: None,
+                controls: None,
+                output: Some("job-1"),
+                error: None,
+            }),
             note(result(Some("正在向下滚动"), None)),
             note(result(None, Some("滚动需要辅助功能权限"))),
             note(Note::Played {
@@ -864,8 +973,16 @@ mod tests {
                     name: "propose".into(),
                     arguments: json!({"observation":"1.0.1","x":500,"y":300,"action":"click"})
                 },
-                Said::Call { id:"pick".into(),name:"propose".into(),arguments:json!({"observation":"1.0.3","control":"c2","action":"click"}) },
-                Said::Call {id:"job".into(),name:"agent_status".into(),arguments:json!({"job":"job-1","wait":true})},
+                Said::Call {
+                    id: "pick".into(),
+                    name: "propose".into(),
+                    arguments: json!({"observation":"1.0.3","control":"c2","action":"click"})
+                },
+                Said::Call {
+                    id: "job".into(),
+                    name: "agent_status".into(),
+                    arguments: json!({"job":"job-1","wait":true})
+                },
                 Said::Cancel("c1".into()),
                 Said::TurnEnded,
                 Said::Closed(None),

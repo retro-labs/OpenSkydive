@@ -232,6 +232,21 @@ pub(crate) fn scan(at: Point) -> Result<WindowTree, Failure> {
         .iter()
         .find(|row| row.layer == 0 && row.pid != own && row.alpha > 0.0 && contains(row.bounds, at))
         .ok_or_else(|| Failure::from("指针下没有其他应用的窗口"))?;
+    read_window(window, at)
+}
+
+/// Never even walk an unrelated accessibility tree in the opt-in desktop evaluation.
+#[cfg(test)]
+pub(crate) fn fixture(pid: i32, id: CGWindowID, at: Point) -> Result<WindowTree, Failure> {
+    let rows = windows();
+    let window = rows
+        .iter()
+        .find(|row| row.pid == pid && row.id == id && row.layer == 0)
+        .ok_or_else(|| Failure::from("评测窗口已关闭"))?;
+    read_window(window, CGPoint::new(at.x, at.y))
+}
+
+fn read_window(window: &Window, at: CGPoint) -> Result<WindowTree, Failure> {
     let root = ax_window(window, at).ok_or_else(|| Failure::from("无法读取该窗口的控件，该应用可能未开放辅助功能"))?;
     let Some(window_frame) = root.frame() else {
         return Err("无法读取该窗口的位置".into());

@@ -121,9 +121,17 @@ pub(crate) enum Msg {
     Resume(u64),
     /// Time to look at the display for the service.
     Glance(u64),
+    WatchGrant(u64),
+    AgentUpdated {
+        tag: u64,
+        id: String,
+        result: Result<Option<String>, Failure>,
+    },
     Looked {
         tag: u64,
         result: Result<Frame, Failure>,
+        scan: Option<openskydive_platform::WindowTree>,
+        since: Instant,
     },
 }
 
@@ -251,6 +259,7 @@ pub(crate) struct Workspace {
     stashed: Option<Option<RealtimeAccess>>,
     /// The session with it, while one is open.
     call: Option<remote::Call>,
+    scans: Arc<tokio::sync::Semaphore>,
     /// Cancellable service connection or local microphone authorization/startup.
     dialing: Option<AbortHandle>,
     trace: Option<Trace>,
@@ -304,6 +313,7 @@ impl Workspace {
             remote: None,
             stashed: None,
             call: None,
+            scans: Arc::new(tokio::sync::Semaphore::new(1)),
             dialing: None,
             shell,
             keys,
@@ -392,6 +402,8 @@ impl Workspace {
                 base_url: access.base_url.clone(),
                 acts: access.acts,
                 share_agent_reply: access.share_agent_reply,
+                share_controls: access.share_controls,
+                desktop: self.live_desktop(),
                 streaming: matches!(self.voice, Voice::On { mode: Mode::Remote, .. }),
                 sees: self.call.as_ref().is_some_and(|call| call.sees),
                 stream_id: self.stream_id(),
@@ -621,12 +633,31 @@ impl Workspace {
             Msg::PlaybackTick(tag) => self.playback_tick(tag),
             Msg::Resume(tag) => self.resume(tag),
             Msg::Glance(tag) => self.glance(tag),
-            Msg::Looked { tag, result } => self.looked(tag, result),
+            Msg::Looked {
+                tag,
+                result,
+                scan,
+                since,
+            } => self.looked(tag, result, scan, since),
+            Msg::WatchGrant(tag) => self.watch_grant(tag),
+            Msg::AgentUpdated { tag, id, result } => self.job_updated(tag, &id, result),
         }
         true
     }
 
     fn command(&mut self, command: Command) -> bool {
+        if matches!(
+            &command,
+            Command::Pick
+                | Command::SchedulePick
+                | Command::ClearTarget
+                | Command::AllowInput(false)
+                | Command::Capture(_)
+                | Command::ToggleShare
+                | Command::Reject
+        ) {
+            self.end_grant();
+        }
         match command {
             Command::Local(command) => self.local_command(command),
             Command::Stop if self.local.is_some() => self.reset_local("本机操作已停止，窗口和待审操作已清除"),
@@ -717,6 +748,9 @@ impl Workspace {
                     }
                 }
             }
+            Command::Grant(intent) => self.grant(intent),
+            Command::TakeOver => self.take_over(true),
+            Command::ResumeRemote => self.take_over(false),
             Command::Confirm(intent) => self.confirm(intent),
             Command::Reject => {
                 if self.reviewing() {
@@ -1048,6 +1082,11 @@ impl Workspace {
     fn sample(&mut self, at: Option<Point>) -> Result<(), Failure> {
         self.clear_target();
         let native = self.platform.pointer.sample(at)?;
+        self.bind_native(native);
+        Ok(())
+    }
+
+    fn bind_native(&mut self, native: Box<dyn Target>) {
         let id = uuid::Uuid::new_v4().to_string();
         let (point, description) = (native.point(), native.description().to_owned());
         self.gate.bind(&id);
@@ -1084,7 +1123,6 @@ impl Workspace {
             image: None,
             words: String::new(),
         });
-        Ok(())
     }
 
     fn toggle_share(&mut self) {
@@ -1151,6 +1189,10 @@ impl Workspace {
     }
 
     fn propose(&mut self, intent: &DesktopIntent) -> Result<(), Failure> {
+        self.stage(intent, true)
+    }
+
+    fn stage(&mut self, intent: &DesktopIntent, reveal: bool) -> Result<(), Failure> {
         let refused = || Failure::from("请检查目标、单步模式和待确认操作");
         if intent.action == DesktopAction::Replace {
             return Err("替换或清空输入框只能在本机操控中发起".into());
@@ -1170,7 +1212,9 @@ impl Workspace {
             self.status = "已标注目标".into();
         } else {
             self.status = "确认后仅执行这一步".into();
-            self.shell.reveal();
+            if reveal {
+                self.shell.reveal();
+            }
         }
         Ok(())
     }
@@ -1223,7 +1267,7 @@ impl Workspace {
     }
 
     fn dispatch(&mut self, action: impl FnOnce(&Permit) -> Result<Performed, Failure> + Send + 'static) {
-        let permit = Arc::new(Permit::default());
+        let permit = Arc::new(self.input_permit());
         self.performing = Some(permit.clone());
         let dispatch = permit.clone();
         self.status = "正在核验并执行这一步…".into();

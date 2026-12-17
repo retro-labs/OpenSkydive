@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use openskydive_core::{DesktopStep, Failure, RequestId, ToolStatus};
 use openskydive_platform::{Frame, Performed, Point};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
 use super::{BLIND_AFTER, Call, EDGE, Msg, RealtimeAccess, Refusal, SCALE, Workspace, clip};
 
@@ -31,24 +31,33 @@ impl Refresh {
         match self {
             Self::Observe(id) => {
                 if observation.is_some() {
-                    call.line
-                        .answer(&id, "observe", Ok("已刷新画面"), Some(ToolStatus::Ready), observation, delta.as_ref());
+                    call.line.answer(
+                        &id,
+                        "observe",
+                        Ok("已刷新画面"),
+                        Some(ToolStatus::Ready),
+                        observation,
+                        delta.as_ref(),
+                    );
                 } else {
                     call.line.answer(
                         &id,
                         "observe",
                         Err("没有可用的新画面，请重新观察"),
                         Some(ToolStatus::Stale),
-                        None, None,
+                        None,
+                        None,
                     );
                 }
             }
             Self::After(id, result) => {
+                call.metrics.terminal();
                 let (status, detail) = match result {
                     Performed::Observed => (ToolStatus::Observed, "观察到控件值变化"),
                     Performed::Accepted => (ToolStatus::Accepted, "控件已接受操作，效果尚未核实，不要重复执行"),
                 };
-                call.line.answer(&id, "propose", Ok(detail), Some(status), observation, delta.as_ref());
+                call.line
+                    .answer(&id, "propose", Ok(detail), Some(status), observation, delta.as_ref());
             }
         }
     }
@@ -77,21 +86,58 @@ impl Workspace {
         debug_assert!(call.refresh.is_none());
         call.looking = Some(tag);
         call.refresh = refresh;
-        let look = self.platform.pointer.look(EDGE);
+        let since = Instant::now();
+        call.last_look = Some(since);
+        let pointer = self.platform.pointer.clone();
+        let look = pointer.look(EDGE);
+        // Hold the single scan permit inside the worker, even when the receiver times out.
+        let tree = if self.remote.as_ref().is_some_and(|a| a.share_controls)
+            && !call.authority.paused
+            && let Some(at) = call.scan_anchor().or_else(|| pointer.position().ok())
+            && let Ok(guard) = self.scans.clone().try_acquire_owned()
+        {
+            Some(tokio::task::spawn_blocking(move || {
+                let _guard = guard;
+                pointer.window(at).ok()
+            }))
+        } else {
+            None
+        };
         self.spawn(async move {
             let result = timeout(Duration::from_secs(3), look)
                 .await
                 .unwrap_or_else(|_| Err("屏幕捕获超时".into()));
-            Msg::Looked { tag, result }
+            let scan = if let Some(tree) = tree {
+                timeout_at(since + Duration::from_millis(750), tree)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+            } else {
+                None
+            };
+            Msg::Looked {
+                tag,
+                result,
+                scan,
+                since,
+            }
         });
     }
 
-    pub(in crate::workspace) fn looked(&mut self, tag: u64, result: Result<Frame, Failure>) {
+    pub(in crate::workspace) fn looked(
+        &mut self,
+        tag: u64,
+        result: Result<Frame, Failure>,
+        scan: Option<openskydive_platform::WindowTree>,
+        since: Instant,
+    ) {
         let comni = self.remote.as_ref().is_some_and(RealtimeAccess::is_comni);
         let Some(call) = self.call.as_mut().filter(|call| call.looking == Some(tag)) else {
             return;
         };
         call.looking = None;
+        call.metrics.capture(since);
         let refresh = call.refresh.take();
         let invalidate_review;
         match result {
@@ -101,19 +147,36 @@ impl Workspace {
                 frame.jpeg.hash(&mut hasher);
                 let hash = hasher.finish();
                 let moved = call.seen != Some(frame.screen);
-                let changed = moved || call.shown != Some(hash);
-                invalidate_review = moved;
+                let old_scope = call.scene.scope();
+                if moved {
+                    call.scene.clear();
+                }
+                if scan.is_none() && self.remote.as_ref().is_some_and(|a| a.share_controls) && !call.authority.paused {
+                    call.metrics.counters.tree_misses += 1;
+                }
+                let changed_tree =
+                    call.scene
+                        .update(frame.screen, scan, call.granted() || call.authority.candidate.is_some());
+                let changed = moved || changed_tree || call.shown != Some(hash);
+                invalidate_review = moved || (call.authority.candidate.is_some() && call.scene.scope() != old_scope);
+                if moved || call.scope_changed() {
+                    call.revoke();
+                }
                 if moved {
                     call.desktop.invalidate();
                 }
                 call.seen = Some(frame.screen);
                 call.shown = Some(hash);
                 if changed || comni || refresh.is_some() || call.desktop.observation().is_none() {
+                    call.metrics.counters.frames += 1;
+                    call.metrics.counters.bytes += frame.jpeg.len() as u64;
                     let observation = call.desktop.observe();
                     call.line.frame(&frame.jpeg, observation);
                     if comni && changed {
                         self.shell.preview(self.voice_tag, &frame.jpeg);
                     }
+                } else {
+                    call.metrics.counters.skipped += 1;
                 }
                 if let Some(refresh) = refresh {
                     refresh.finish(call, true);
@@ -121,6 +184,9 @@ impl Workspace {
             }
             Err(failure) => {
                 call.failed_looks += 1;
+                call.metrics.counters.failures += 1;
+                call.scene.clear();
+                call.revoke();
                 invalidate_review = true;
                 call.seen = None;
                 call.desktop.invalidate();
@@ -154,6 +220,8 @@ impl Workspace {
         }
         // A return to the previous display cannot revive an already invalidated picture.
         call.invalidate();
+        call.revoke();
+        call.scene.clear();
         call.seen = None;
         false
     }
@@ -213,6 +281,8 @@ impl Workspace {
             }
             self.performing = None;
         }
+        call.revoke();
+        call.metrics.started = None;
         let step = call.desktop.finish_step().unwrap();
         if answer {
             call.line
@@ -232,6 +302,12 @@ impl Workspace {
             return;
         }
         let id = call.desktop.finish_step().unwrap().call().to_owned();
+        if !matches!(result, Ok(Performed::Observed)) {
+            call.revoke();
+        }
+        if result.is_err() {
+            call.metrics.terminal();
+        }
         call.invalidate();
         match result {
             Ok(performed) => self.start_look(Some(Refresh::After(id, *performed))),
@@ -240,7 +316,8 @@ impl Workspace {
                 "propose",
                 Err("原生操作失败，请重新观察并核对目标"),
                 Some(ToolStatus::Failed),
-                None, None,
+                None,
+                None,
             ),
         }
     }
@@ -251,9 +328,7 @@ impl Workspace {
         result: Option<&Result<Arc<str>, Failure>>,
     ) {
         let Some(call) = &mut self.call else { return };
-        let Some(id) = call.desktop.finish_request(request) else {
-            return;
-        };
+
         let shared;
         let (status, message) = match result {
             Some(Ok(reply)) if self.remote.as_ref().is_some_and(|access| access.share_agent_reply) => {
@@ -267,6 +342,9 @@ impl Workspace {
                 Err("本地已停止跟随，宿主取消与队列清理以独立回执为准"),
             ),
         };
-        call.line.answer(&id, "ask_agent", message, Some(status), None, None);
+        call.finish_job(request, status, message);
+        if let Some(id) = call.desktop.finish_request(request) {
+            call.line.answer(&id, "ask_agent", message, Some(status), None, None);
+        }
     }
 }

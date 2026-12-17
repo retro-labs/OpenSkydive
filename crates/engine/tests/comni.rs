@@ -111,7 +111,7 @@ async fn comni_runs_in_its_one_local_setup_whatever_it_was_given() {
             base_url: String::new(),
             acts: false,
             share_agent_reply: false,
-        share_controls: false,
+            share_controls: false,
             ..asked()
         }
     );

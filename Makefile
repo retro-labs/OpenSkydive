@@ -3,7 +3,7 @@
 APP := target/release/bundle/macos/OpenSkydive.app
 SCRIPTS := Integrations/*.mjs Integrations/dsh/*.mjs Tests/Integration/*.mjs Tests/Integration/fixtures/*.mjs app/ui/*.js
 
-.PHONY: build run test test-live dsh-web mcp-config format lint app check
+.PHONY: build run test test-live eval-desktop eval-model dsh-web mcp-config format lint app check
 
 build:
 	cargo build -p openskydive
@@ -17,6 +17,12 @@ test:
 
 test-live:
 	node Tests/Integration/dsh-live.mjs
+
+eval-desktop:
+	node Tests/Integration/evaluate.mjs
+
+eval-model:
+	node Tests/Integration/evaluate.mjs --model
 
 dsh-web:
 	@node Integrations/config.mjs dsh

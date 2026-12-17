@@ -421,6 +421,18 @@ it('OpenAI waits for every call of a response before asking', async t => {
   assert.deepEqual(await conn.json(), { type: 'response.create' })
   await silent(conn)
 })
+it('OpenAI keeps control deltas and the background job receipt in separate outputs', async t => {
+  const { conn, ev, live } = await openai(t)
+  conn.send(callDone('read', 'observe', '{}'))
+  conn.send(callDone('bg', 'ask_agent', '{"background":true,"text":"整理"}'))
+  await ev.take(); await ev.take()
+  const controls = { base: '1.0.1', partial: false, removed: ['c1'], upsert: [] }
+  live.result({ call: 'read', status: 'ready', output: 'ok', controls, observation: '1.0.2' })
+  live.result({ call: 'bg', status: 'running', output: 'job-1' })
+  assert.deepEqual(JSON.parse((await conn.json()).item.output), { status: 'ready', output: 'ok', controls, observation: '1.0.2' })
+  assert.deepEqual(JSON.parse((await conn.json()).item.output), { status: 'running', output: 'job-1' })
+  assert.deepEqual(await conn.json(), { type: 'response.create' })
+})
 it('OpenAI withdraws only the cancelled response and ignores replays and late results', async t => {
   const { conn, ev, live } = await openai(t)
   conn.send({ type: 'response.created' })

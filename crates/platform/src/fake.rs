@@ -55,6 +55,7 @@ pub struct Fake {
     pub spot: Mutex<Result<Spot, Failure>>,
     pub controls: Mutex<Vec<Node>>,
     pub window_id: AtomicU64,
+    pub last_window_at: Mutex<Option<Point>>,
     pub activity: AtomicU64,
     pub words: Mutex<Result<String, Failure>>,
     pub microphone: Mutex<Result<(), Failure>>,
@@ -85,6 +86,7 @@ impl Default for Fake {
             spot: Mutex::new(Ok(Spot::default())),
             controls: Mutex::default(),
             window_id: AtomicU64::new(1),
+            last_window_at: Mutex::default(),
             activity: AtomicU64::new(0),
             words: Mutex::new(Ok("TOTAL 12345".into())),
             microphone: Mutex::new(Ok(())),
@@ -188,7 +190,9 @@ struct FakeTarget {
 }
 
 impl Pointer for Fake {
-    fn activity(&self) -> Result<u64, Failure> { Ok(self.activity.load(Ordering::Relaxed)) }
+    fn activity(&self) -> Result<u64, Failure> {
+        Ok(self.activity.load(Ordering::Relaxed))
+    }
 
     fn screen(&self) -> Result<crate::Screen, Failure> {
         self.frame
@@ -208,7 +212,8 @@ impl Pointer for Fake {
             .map_err(Clone::clone)
     }
 
-    fn window(&self, _at: Point) -> Result<crate::WindowTree, Failure> {
+    fn window(&self, at: Point) -> Result<crate::WindowTree, Failure> {
+        *self.last_window_at.lock().unwrap() = Some(at);
         let controls = self
             .controls
             .lock()

@@ -8,10 +8,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use openskydive_bridge::Bridge;
-use openskydive_engine::{Access, Command, Engine, Keys, Phase, Shell, View};
+use openskydive_engine::{Access, Command, Engine, Keys, Phase, Provider, RealtimeAccess, Shell, View};
 use openskydive_platform::Point;
 use openskydive_platform::fake::Fake;
-use tokio::time::sleep;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::time::{sleep, timeout};
 
 struct Headless;
 
@@ -46,13 +48,8 @@ async fn isolated_host_session_round_trips_and_accepts_cancel() {
         pick: "P".into(),
         voice: "R".into(),
     };
-    let engine = Engine::start(
-        Arc::new(Fake::default()).platform(),
-        bridge.clone(),
-        bridge,
-        Arc::new(Headless),
-        keys,
-    );
+    let desk = Arc::new(Fake::default());
+    let engine = Engine::start(desk.platform(), bridge.clone(), bridge, Arc::new(Headless), keys);
 
     let sessions = engine.sessions().await.unwrap();
     assert_eq!(sessions.len(), 2);
@@ -74,6 +71,58 @@ async fn isolated_host_session_round_trips_and_accepts_cancel() {
             reply: "offline reply".into()
         }
     );
+
+    // The real connector multiplexes a live desktop and a DSH job in the same process.
+    let mut service = tokio::process::Command::new("node")
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Tests/Integration/fixtures/gemini-stub.mjs"))
+        .arg("--background")
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(service.stdout.take().unwrap()).lines();
+    let header: Value = serde_json::from_str(&output.next_line().await.unwrap().unwrap()).unwrap();
+    let port = header["port"].as_u64().unwrap();
+    engine.command(Command::Realtime(Some(RealtimeAccess {
+        provider: Provider::Gemini,
+        key: "offline".into(),
+        model: String::new(),
+        base_url: format!("http://127.0.0.1:{port}"),
+        acts: false,
+        share_agent_reply: false,
+        share_controls: false,
+    })));
+    engine.command(Command::ToggleLive);
+    wait_for(&engine, |v| v.realtime.as_ref().is_some_and(|r| r.streaming)).await;
+    assert!(desk.sound(openskydive_platform::Sound::Samples(vec![1; 1600])));
+    timeout(Duration::from_secs(10), async {
+        for (id, status) in [("bg", "running"), ("read", "ready"), ("waiting", "completed")] {
+            loop {
+                let report: Value = serde_json::from_str(&output.next_line().await.unwrap().unwrap()).unwrap();
+                if report["got"] != "result" {
+                    continue;
+                }
+                let answer = &report["response"];
+                assert_eq!(answer["id"], id);
+                assert_eq!(answer["response"]["status"], status, "{report}");
+                assert!(!report.to_string().contains("offline reply"));
+                if id == "read" {
+                    assert!(matches!(engine.view().await.unwrap().phase, Phase::Running { .. }));
+                }
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        engine.view().await.unwrap().phase,
+        Phase::Completed {
+            reply: "offline reply".into()
+        }
+    );
+    engine.command(Command::ToggleLive);
+    wait_for(&engine, |v| !v.live).await;
 
     assert!(engine.submit("native-stop".into()).await);
     sleep(Duration::from_millis(360)).await;

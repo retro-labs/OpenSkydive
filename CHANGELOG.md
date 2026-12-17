@@ -13,6 +13,10 @@
 
 ### Added
 
+- Opt-in macOS desktop evaluation with a disposable AppKit window and either a reference script or local visual model. JSON reports compare actual clicks, final state, approvals, interruption latency, CPU time and sampled memory usage.
+- Optional live control sharing on macOS sends bounded changes to the actionable controls in the window under the pointer. Selection proposals can use native control IDs. Users can authorize up to three more distinct selections for 60 seconds and take over without closing the call.
+- Live models can run one background Agent task, query or await its result, and steer or queue work in a bound DSH session. The live panel reports local P95 timing and frame counts. Display changes and manual input wake idle capture. Slow control scans and congested real-time transports have bounded budgets.
+
 - Live models on macOS can request a fresh desktop picture and use its reference for pointing and single-step proposals. A reviewed click or text insertion returns its native outcome and a fresh picture when available. Speech, display changes and stale confirmations invalidate pending steps.
 - A live model receives the outcome of its own delegated Agent task. Sending up to 500 characters of a successful reply is opt-in. Manual submissions and replies from previous calls stay outside this channel.
 

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
 pub use controls::{ControlRow, ControlsView, LocalCommand};
-pub use realtime::{ControlDelta, LiveControl, Line, Listener, Provider, Realtime, RealtimeAccess, Said, Setup, Tool};
+pub use realtime::{ControlDelta, Line, Listener, LiveControl, Provider, Realtime, RealtimeAccess, Said, Setup, Tool};
 use workspace::{Msg, Workspace};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +226,10 @@ pub enum Command {
     },
     /// Executes the pending action once, if it still is the one that was shown.
     Confirm(DesktopIntent),
+    /// Authorizes a bounded series of selection clicks in this exact window.
+    Grant(DesktopIntent),
+    TakeOver,
+    ResumeRemote,
     Reject,
     CheckAccessibility,
     CopyMcpConfig,
@@ -254,6 +258,32 @@ pub struct TargetView {
     pub has_image: bool,
 }
 
+/// Local counters for the current call. Latency percentiles cover the last 64 samples.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveStats {
+    pub captures: u64,
+    pub frames: u64,
+    pub bytes: u64,
+    pub skipped: u64,
+    pub failures: u64,
+    pub tree_misses: u64,
+    pub capture_p95_ms: u64,
+    pub step_p95_ms: u64,
+    pub steps: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveDesktopView {
+    pub stats: LiveStats,
+    pub controls: usize,
+    pub grant_window: Option<String>,
+    pub remaining: usize,
+    pub paused: bool,
+    pub job: Option<String>,
+}
+
 /// The realtime model service the user chose for the live voice session. Never the key.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -264,6 +294,8 @@ pub struct RealtimeView {
     pub base_url: String,
     pub acts: bool,
     pub share_agent_reply: bool,
+    pub share_controls: bool,
+    pub desktop: Option<LiveDesktopView>,
     /// The microphone is going to it right now. Not yet while the call is being set up.
     pub streaming: bool,
     /// So are pictures of the display.

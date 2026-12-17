@@ -18,7 +18,7 @@ const websocketUrl = url => url.replace(/^http/, 'ws')
 function dial(ctx, url, headers, onMessage, onEnd, limit = ctx.timeout) {
   const ws = new ctx.WS(url, { headers })
   ws.binaryType = 'arraybuffer'
-  const link = { ws, live: false, reason: '' }
+  const link = { ws, live: false, reason: '', congested: () => ctx.finish('实时连接积压过多') }
   let settled = false, timer
   const settle = (ok, reason) => {
     if (settled) return
@@ -46,7 +46,11 @@ function dial(ctx, url, headers, onMessage, onEnd, limit = ctx.timeout) {
   })
   return link
 }
-const sendJson = (link, value) => { if (link?.ws.readyState === OPEN) link.ws.send(JSON.stringify(value)) }
+const sendJson = (link, value) => {
+  if (link?.ws.readyState !== OPEN) return
+  if (link.ws.bufferedAmount > 4 * 1024 * 1024) return link.congested()
+  link.ws.send(JSON.stringify(value))
+}
 const tools = setup => setup.tools ?? []
 const outcome = ({ output, error, status, observation, controls }) => ({
   ...(error === undefined ? { output } : { error }),
@@ -75,6 +79,10 @@ function gemini(ctx, setup) {
   } })
   let handle = '', current, switching = false, heard = '', reply = '', barren = 0
   const held = []
+  function hold(message) {
+    if (held.length >= 32) return finish('续接期间等待的消息过多')
+    held.push(message)
+  }
   // Resumed sockets in a row that brought no content stop a session the service keeps closing at once.
   const resumable = () => handle && barren < 3
 
@@ -141,12 +149,12 @@ function gemini(ctx, setup) {
       // Keep the picture paired with a delayed result even during session resumption.
       if (switching) {
         if (held.at(-1)?.realtimeInput) held.pop()
-        held.push(message)
+        hold(message)
       } else sendJson(current, message)
     },
     result({ call, name, ...result }) {
       const message = { toolResponse: { functionResponses: [{ id: call, name, response: outcome(result) }] } }
-      if (switching) held.push(message); else sendJson(current, message)
+      if (switching) hold(message); else sendJson(current, message)
     }
   }
 }

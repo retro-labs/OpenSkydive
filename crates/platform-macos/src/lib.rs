@@ -7,6 +7,8 @@
 
 mod ax;
 mod capture;
+#[cfg(test)]
+mod evaluation;
 mod oneshot;
 mod permissions;
 mod pointer;

@@ -32,8 +32,21 @@ impl Pointer for Desktop {
 
     fn activity(&self) -> Result<u64, Failure> {
         use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType as Event};
-        Ok([Event::KeyDown, Event::LeftMouseDown, Event::RightMouseDown, Event::OtherMouseDown, Event::ScrollWheel]
-            .into_iter().map(|event| u64::from(CGEventSource::counter_for_event_type(CGEventSourceStateID::HIDSystemState, event))).sum())
+        Ok([
+            Event::KeyDown,
+            Event::LeftMouseDown,
+            Event::RightMouseDown,
+            Event::OtherMouseDown,
+            Event::ScrollWheel,
+        ]
+        .into_iter()
+        .map(|event| {
+            u64::from(CGEventSource::counter_for_event_type(
+                CGEventSourceStateID::HIDSystemState,
+                event,
+            ))
+        })
+        .sum())
     }
 
     fn screen(&self) -> Result<Screen, Failure> {

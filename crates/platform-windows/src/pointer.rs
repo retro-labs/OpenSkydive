@@ -130,7 +130,9 @@ fn cursor_position() -> Result<POINT, Failure> {
 }
 
 impl Pointer for Windows {
-    fn activity(&self) -> Result<u64, Failure> { Err("Windows 暂不支持实时接管检测".into()) }
+    fn activity(&self) -> Result<u64, Failure> {
+        Err("Windows 暂不支持实时接管检测".into())
+    }
 
     fn position(&self) -> Result<Point, Failure> {
         let cursor = cursor_position()?;

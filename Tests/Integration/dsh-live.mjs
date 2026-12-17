@@ -56,8 +56,8 @@ try {
   const engine = spawn('cargo', ['test','-p','openskydive-bridge','--test','live','--','--ignored'],{cwd:root,
     env:{...process.env,OPENSKYDIVE_DIR:resolve('ipc')},stdio:'inherit'})
   assert.equal((await once(engine,'close'))[0],0)
-  assert.ok(log.includes('native-roundtrip') && !log.includes(`USER ${b.sessionId}`))
-  console.log('PASS: DSH two live sessions, isolated reply, steer accepted, cancel, queue cleanup', receipt)
+  assert.ok(log.includes('native-roundtrip') && log.includes(`USER ${a.sessionId} background-roundtrip`) && !log.includes(`USER ${b.sessionId}`))
+  console.log('PASS: DSH two live sessions, background task and concurrent observation, isolated reply, steer accepted, cancel, queue cleanup', receipt)
 } catch (e) {
   console.error(log.split('\n').filter(x => !x.includes('token=')).slice(-10).join('\n'))
   throw e

@@ -479,7 +479,7 @@ fn the_window_and_the_engine_agree_on_the_choice_of_service() {
             base_url: "https://relay.example/v1".into(),
             acts: true,
             share_agent_reply: false,
-        share_controls: false,
+            share_controls: false,
         }))
     );
     let offline: Command = serde_json::from_value(json!({ "type": "realtime", "value": null })).unwrap();

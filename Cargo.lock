@@ -2706,8 +2706,12 @@ dependencies = [
  "objc2-speech",
  "objc2-vision",
  "openskydive-audio",
+ "openskydive-bridge",
  "openskydive-core",
+ "openskydive-engine",
  "openskydive-platform",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

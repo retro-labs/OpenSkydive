@@ -161,6 +161,17 @@
       <section id="phase" class="box"></section>
 
       </div>
+      <section id="remote-state" hidden>
+        <div class="row">
+          <strong class="grow" id="remote-summary"></strong>
+          <button id="take-over" class="danger">我来接管</button>
+        </div>
+        <div id="remote-stats" class="caption"></div>
+        <div id="grant-offer" hidden>
+          <div id="grant-scope"></div>
+          <button class="warning" id="grant">确认本次，并允许再选最多 3 项</button>
+        </div>
+      </section>
       <section id="review" class="row" hidden>
         <strong id="review-action"></strong>
         <pre id="review-text" class="grow"></pre>
@@ -246,7 +257,8 @@
             <input id="rt-model" class="grow" placeholder="模型，留空用默认" autocomplete="off" />
             <input id="rt-base" class="grow" placeholder="服务地址，留空用官方地址" autocomplete="off" />
           </div>
-          <label><input type="checkbox" id="rt-acts" /> 允许它提出点击和输入，每一步仍由你确认</label>
+          <label><input type="checkbox" id="rt-acts" /> 允许提出点击和输入，默认逐步确认</label>
+          <label><input type="checkbox" id="rt-controls" /> 同时共享指针下窗口的可操作控件名称、类型和位置（需辅助功能）</label>
           <label><input type="checkbox" id="rt-share-reply" /> 把它委派的 Agent 任务回复前 500 字发回实时服务（默认只报告任务状态）</label>
         </div>
         <div class="row">

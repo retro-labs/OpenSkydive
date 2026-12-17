@@ -130,15 +130,22 @@ pub struct ClickGrant {
 }
 
 impl ClickGrant {
-    pub fn new(allowed: impl IntoIterator<Item=String>) -> Self {
+    pub fn new(allowed: impl IntoIterator<Item = String>) -> Self {
         let allowed: HashSet<_> = allowed.into_iter().collect();
-        Self {remaining: allowed.len().min(3), allowed}
+        Self {
+            remaining: allowed.len().min(3),
+            allowed,
+        }
     }
 
-    pub fn remaining(&self) -> usize { self.remaining }
+    pub fn remaining(&self) -> usize {
+        self.remaining
+    }
 
     pub fn consume(&mut self, id: &str) -> bool {
-        if self.remaining == 0 || !self.allowed.remove(id) {return false;}
+        if self.remaining == 0 || !self.allowed.remove(id) {
+            return false;
+        }
         self.remaining -= 1;
         true
     }

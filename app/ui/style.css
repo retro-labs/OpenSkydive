@@ -81,7 +81,7 @@ nav button[aria-pressed=true] { color: var(--ink) }
 .menu-body button { border-radius: 9px; background: none; box-shadow: none }
 .menu-body button:hover { background: var(--accent); color: white }
 .menu-body select { margin-left: auto }
-#assistant, #video, #review, #controls { background: var(--surface); box-shadow: var(--edge); border-radius: 19px; padding: 0 16px }
+#assistant, #video, #review, #remote-state, #controls { background: var(--surface); box-shadow: var(--edge); border-radius: 19px; padding: 0 16px }
 nav button { padding-inline: 11px }
 #controls { padding-block: 13px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px }
 #controls > .row > svg { width: 22px; height: 22px; color: var(--accent) }
@@ -126,6 +126,9 @@ body:not(.mac) .mac-voice { display: none }
 #phase .headline { font-weight: 550 }
 #preview-image { max-width: 215px; max-height: 115px; border-radius: 6px }
 #preview-words { flex: 1; height: 100px }
+#remote-state { padding-block: 9px; overflow-wrap: anywhere }
+#remote-stats { margin-top: 3px; font-variant-numeric: tabular-nums }
+#grant-offer { display: grid; justify-items: start; gap: 6px; border-top: 1px solid var(--line); margin-top: 9px; padding-top: 9px }
 #review { padding-block: 12px }
 #review-text { max-height: 60px }
 #composer { gap: 4px; padding: 5px; border-radius: 24px; background: var(--surface); box-shadow: var(--edge) }

@@ -65,11 +65,12 @@ impl Stub {
     }
 }
 
-async fn start(acts: bool) -> (tokio::process::Child, Stub, Arc<Bridge>, Arc<Fake>, Engine) {
+async fn start(acts: bool, structured: bool) -> (tokio::process::Child, Stub, Arc<Bridge>, Arc<Fake>, Engine) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut service = tokio::process::Command::new("node")
         .arg(root.join("Tests/Integration/fixtures/gemini-stub.mjs"))
         .args(acts.then_some("--review"))
+        .args(structured.then_some("--controls"))
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
@@ -79,6 +80,32 @@ async fn start(acts: bool) -> (tokio::process::Child, Stub, Arc<Bridge>, Arc<Fak
 
     let bridge = Arc::new(Bridge::new(root.join("Integrations")));
     let desk = Arc::new(Fake::default());
+    if structured {
+        use openskydive_platform::fake::{Node, Spot};
+        *desk.controls.lock().unwrap() = ["华南区", "华北区", "华东区"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let x = 120. + 200. * i as f64;
+                Node {
+                    name: name.into(),
+                    role: "复选框".into(),
+                    depth: 0,
+                    bounds: openskydive_platform::Rect {
+                        x,
+                        y: 50.,
+                        width: 100.,
+                        height: 40.,
+                    },
+                    actions: vec![openskydive_core::DesktopAction::Click],
+                    spot: Spot {
+                        point: Point { x: x + 50., y: 70. },
+                        ..Spot::default()
+                    },
+                }
+            })
+            .collect();
+    }
     let keys = Keys {
         pick: "P".into(),
         voice: "R".into(),
@@ -98,15 +125,52 @@ async fn start(acts: bool) -> (tokio::process::Child, Stub, Arc<Bridge>, Arc<Fak
         base_url: format!("http://127.0.0.1:{port}"),
         acts,
         share_agent_reply: false,
-        share_controls: false,
+        share_controls: structured,
     })));
     engine.command(Command::ToggleLive);
     (service, stub, bridge, desk, engine)
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn structured_selections_follow_the_granted_controls_through_the_connector() {
+    let (_server, mut stub, _bridge, desk, engine) = start(true, true).await;
+    stub.got("frame").await;
+    assert!(desk.sound(Sound::Samples(vec![1; 1600])));
+    let start = stub.got("result").await;
+    let mut base = start["response"]["response"]["observation"].clone();
+    assert_eq!(
+        start["response"]["response"]["controls"]["upsert"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let first = wait_for(&engine, |v| v.pending.is_some()).await.pending.unwrap();
+    assert_eq!(first.label.as_deref(), Some("华南区"));
+    let since = std::time::Instant::now();
+    engine.command(Command::Grant(first));
+    for step in 1..=3 {
+        let receipt = stub.got("result").await;
+        let result = &receipt["response"]["response"];
+        assert_eq!(receipt["response"]["id"], format!("select{step}"));
+        assert_eq!(result["status"], "observed");
+        assert_eq!(result["controls"]["base"], base);
+        assert_eq!(result["controls"]["upsert"], json!([]));
+        base = result["observation"].clone();
+    }
+    let live = engine.view().await.unwrap().realtime.unwrap().desktop.unwrap();
+    eprintln!("3 selections via loopback: {:?}, {:?}", since.elapsed(), live.stats);
+    assert_eq!(live.stats.steps, 3);
+    assert_eq!(live.remaining, 0);
+    assert!(desk.sampled().is_empty());
+    assert_eq!(desk.inputs(), ["click", "click", "click"]);
+    engine.command(Command::Shutdown);
+    stub.got("close").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_reviewed_sequence_returns_the_new_picture_before_each_tool_result() {
-    let (_service, mut stub, _bridge, desk, engine) = start(true).await;
+    let (_service, mut stub, _bridge, desk, engine) = start(true, false).await;
     let setup = stub.got("setup").await;
     assert!(setup["tools"].as_array().unwrap().contains(&json!("propose")));
     stub.got("frame").await;
@@ -150,7 +214,7 @@ async fn a_reviewed_sequence_returns_the_new_picture_before_each_tool_result() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_spoken_scroll_reaches_the_wheel_through_the_connector_and_back() {
-    let (mut service, mut stub, bridge, desk, engine) = start(false).await;
+    let (mut service, mut stub, bridge, desk, engine) = start(false, false).await;
     let view = wait_for(&engine, |view| view.listening && !view.status.starts_with("正在连接")).await;
     assert!(view.status.contains("正在发送给 Gemini Live"), "{}", view.status);
 

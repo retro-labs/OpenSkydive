@@ -127,19 +127,61 @@ fn shoot(
         config.setShowsCursor(output.cursor);
         config
     };
-    let tx = tx.clone();
+    deliver(&filter, &config, output.quality, tx.clone());
+}
+
+fn deliver(filter: &SCContentFilter, config: &SCStreamConfiguration, quality: f64, tx: Arc<Sender<Shot>>) {
     let handler = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
         // SAFETY: the system passes null or a live image for the duration of the call.
         match unsafe { image.as_ref() } {
-            Some(image) => tx.send(jpeg(image, output.quality)),
+            Some(image) => tx.send(jpeg(image, quality)),
             // SAFETY: as above.
             None => tx.send(Err(failed(unsafe { describe(error) }))),
         }
     });
     // SAFETY: the handler matches the documented completion signature and is copied by the callee.
     unsafe {
-        SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(&filter, &config, Some(&handler));
+        SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(filter, config, Some(&handler));
     }
+}
+
+/// A desktop-independent filter cannot capture another app, even if it covers the test window.
+#[cfg(test)]
+pub(crate) async fn fixture(pid: i32, id: u32, width: usize, height: usize) -> Shot {
+    let (tx, rx) = oneshot::channel();
+    {
+        let tx = Arc::new(tx);
+        let handler = RcBlock::new(move |content: *mut SCShareableContent, _: *mut NSError| {
+            // SAFETY: properties on live objects in the system completion handler.
+            let window = unsafe {
+                content.as_ref().and_then(|content| {
+                    content.windows().iter().find(|window| {
+                        window.windowID() == id && window.owningApplication().is_some_and(|app| app.processID() == pid)
+                    })
+                })
+            };
+            let Some(window) = window else {
+                tx.send(Err("无法获取评测窗口，请检查屏幕录制权限".into()));
+                return;
+            };
+            // SAFETY: a single retained SCWindow and a newly allocated configuration.
+            unsafe {
+                let filter = SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window);
+                let config = SCStreamConfiguration::new();
+                config.setWidth(width);
+                config.setHeight(height);
+                config.setShowsCursor(false);
+                deliver(&filter, &config, 0.8, tx.clone());
+            }
+        });
+        // SAFETY: the system copies the matching completion block.
+        unsafe {
+            SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
+                true, true, &handler,
+            );
+        }
+    }
+    rx.await.unwrap_or_else(|| Err("评测窗口截图未完成".into()))
 }
 
 fn jpeg(image: &CGImage, quality: f64) -> Shot {

@@ -44,7 +44,7 @@ function renderPhase() {
   const nodes = {
     idle: () => [
       element('div', 'headline', demo ? '试试中途改口' : '已连接，可以输入指令'),
-      element('div', 'caption', demo ? '发送后 3 秒内可替换内容。连接 Agent 后使用真实会话。' : '取点后可附带目标描述。每个桌面操作都需要你确认。')
+      element('div', 'caption', demo ? '发送后 3 秒内可替换内容。连接 Agent 后使用真实会话。' : '取点后可附带目标描述。桌面操作默认逐步确认。')
     ],
     running: () => {
       const row = element('div', 'row')
@@ -113,6 +113,25 @@ function renderComposer() {
   $('stop').disabled = view.busy
 }
 
+function renderDesktop() {
+  const live = view.realtime
+  const desktop = live?.desktop
+  const visible = live?.streaming && desktop && live.provider !== 'comni'
+  $('remote-state').hidden = !visible
+  if (!visible) return
+  const { stats, controls, paused, grantWindow, remaining, job } = desktop
+  const mode = paused ? '已接管 · 通话继续' : remaining ? `连续选择 · 还可选 ${remaining} 项` : '逐步确认'
+  $('remote-summary').textContent = [mode, job, live.shareControls && !paused && `控件 ${controls}`].filter(Boolean).join(' · ')
+  $('take-over').textContent = paused ? '恢复单步' : '我来接管'
+  $('remote-stats').textContent = live.sees ? [
+    `已发 ${stats.frames} 帧`, `去重 ${stats.skipped} 帧`, `采集 P95 ${stats.captureP95Ms} ms`,
+    stats.steps && `执行与刷新 P95 ${stats.stepP95Ms} ms`, stats.failures && `捕获失败 ${stats.failures} 次`,
+    live.shareControls && stats.treeMisses && `控件不可用 ${stats.treeMisses} 次`
+  ].filter(Boolean).join(' · ') : '仅声音'
+  $('grant-offer').hidden = !grantWindow || !!remaining || !view.pending || paused
+  $('grant-scope').textContent = grantWindow ? `限「${grantWindow}」当前可见的复选框和单选按钮，60 秒内有效。说话、手动点击、滚轮或按键可结束授权。` : ''
+}
+
 function render(next) {
   const heard = view?.listening && view.live === next.live
   view = next
@@ -137,6 +156,7 @@ function render(next) {
     if (!remote) draft.value = prefix + view.dictation
   }
   renderComposer()
+  renderDesktop()
   // Before a successful read, show the engine's instructions or error next to the read button.
   const needsWindow = view.controls?.total === 0
   $('local-status').textContent = needsWindow ? view.status : ''
@@ -266,6 +286,7 @@ $('open-realtime').onclick = () => {
   $('rt-model').value = chosen?.model ?? ''
   $('rt-base').value = chosen?.baseUrl ?? ''
   $('rt-acts').checked = !!chosen?.acts
+  $('rt-controls').checked = !!chosen?.shareControls
   $('rt-share-reply').checked = !!chosen?.shareAgentReply
   engine.showModal()
   invoke('modal', { open: true })
@@ -279,18 +300,22 @@ engine.onclose = () => {
 $('rt-cancel').onclick = () => engine.close()
 $('rt-provider').onchange = () => {
   $('rt-key').value = ''
+  $('rt-controls').checked = false
   $('rt-share-reply').checked = false
   renderEngine()
 }
 $('rt-key').oninput = renderEngine
-$('rt-base').oninput = () => { $('rt-share-reply').checked = false }
+$('rt-base').oninput = () => {
+  $('rt-share-reply').checked = false
+  $('rt-controls').checked = false
+}
 $('realtime-form').onsubmit = event => {
   event.preventDefault()
   const provider = $('rt-provider').value
   key = provider ? $('rt-key').value.trim() : ''
   command('realtime', provider ? {
     provider, key, model: $('rt-model').value.trim(), baseUrl: $('rt-base').value.trim(), acts: $('rt-acts').checked,
-    shareAgentReply: $('rt-share-reply').checked
+    shareControls: $('rt-controls').checked, shareAgentReply: $('rt-share-reply').checked
   } : null)
   engine.close()
 }
@@ -323,6 +348,8 @@ $('preview-step').onclick = () => {
   command('propose', { action, text: action === 'type' ? $('manual-text').value : null })
 }
 $('reject').onclick = () => command('reject')
+$('grant').onclick = () => { if (view.pending) command('grant', view.pending) }
+$('take-over').onclick = () => command(view.realtime?.desktop?.paused ? 'resumeRemote' : 'takeOver')
 $('confirm').onclick = () => command('confirm', view.pending)
 $('locale').onchange = event => command('locale', event.target.value)
 $('capture').onchange = event => {

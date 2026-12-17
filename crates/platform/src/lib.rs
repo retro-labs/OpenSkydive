@@ -136,7 +136,10 @@ pub struct Permit {
 impl Permit {
     /// Automatic inputs must recheck their scope after any slow native validation.
     pub fn guarded(check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
-        Self { check: Some(Box::new(check)), ..Self::default() }
+        Self {
+            check: Some(Box::new(check)),
+            ..Self::default()
+        }
     }
 
     pub fn revoke(&self) {

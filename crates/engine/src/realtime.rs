@@ -69,7 +69,7 @@ impl RealtimeAccess {
             base_url: String::new(),
             acts: false,
             share_agent_reply: false,
-        share_controls: false,
+            share_controls: false,
         }
     }
 
@@ -142,14 +142,21 @@ pub trait Realtime: Send + Sync {
 /// Only actionable controls and their labels. Never serialize native targets or field values.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveControl {
-    pub id: String, pub role: String, pub name: String, pub x: u16, pub y: u16,
+    pub id: String,
+    pub role: String,
+    pub name: String,
+    pub x: u16,
+    pub y: u16,
     pub actions: Vec<openskydive_core::DesktopAction>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlDelta {
-    #[serde(skip_serializing_if="Option::is_none")]
-    pub base: Option<String>, pub partial: bool, pub upsert: Vec<LiveControl>, pub removed: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    pub partial: bool,
+    pub upsert: Vec<LiveControl>,
+    pub removed: Vec<String>,
 }
 
 /// An open session. Dropping the last handle hangs up, after which the listener is not
