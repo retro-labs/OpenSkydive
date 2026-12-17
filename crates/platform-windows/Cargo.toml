@@ -16,7 +16,7 @@ name = "openskydive_platform_windows"
 openskydive-audio = { path = "../audio" }
 openskydive-core.workspace = true
 openskydive-platform.workspace = true
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Foundation",
     "Foundation_Collections",
     "Globalization",
