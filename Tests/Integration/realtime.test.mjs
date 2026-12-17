@@ -242,7 +242,10 @@ it('Gemini rejects when the socket closes, is refused or stalls before setupComp
   conn.close(4001, `API key ${KEY} not valid`)
   await assert.rejects(closing, error => error.message === '无法连接 Gemini Live，请检查网络、密钥和模型 · API key *** not valid')
   s.reject = 401
-  await assert.rejects(open(base, ev.emit), error => error.message === '无法连接 Gemini Live，请检查网络、密钥和模型')
+  // Node 22 includes the WebSocket handshake error. Other runtimes can omit it.
+  const refusal = '无法连接 Gemini Live，请检查网络、密钥和模型'
+  await assert.rejects(open(base, ev.emit), ({ message }) =>
+    message === refusal || message === `${refusal} · Received network error or non-101 status code.`)
   s.reject = undefined
   const stalled = open(base, ev.emit, { timeout: 100 })
   const quiet = await s.next()

@@ -4,7 +4,6 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
-import { fileURLToPath } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { open } from '../../Integrations/realtime.mjs'
 import { listen } from './fixtures/ws-server.mjs'
@@ -383,7 +382,8 @@ it('a result note for the model that has no tools is ignored', async t => {
 
 // bridge.mjs as a child process whose Comni address leads to the stand-in server
 function bridge(t, s, redirected = true) {
-  const preload = fileURLToPath(new URL('./fixtures/comni-redirect.mjs', import.meta.url))
+  // --import resolves an ESM specifier, including on Windows drive-letter paths.
+  const preload = new URL('./fixtures/comni-redirect.mjs', import.meta.url).href
   const child = spawn(process.execPath, [...redirected ? ['--import', preload] : [], 'Integrations/bridge.mjs'], {
     stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, COMNI_TEST_PORT: String(s.port) }
   })
