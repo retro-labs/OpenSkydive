@@ -17,7 +17,7 @@ openskydive-core = { path = "crates/core" }
 openskydive-platform = { path = "crates/platform" }
 openskydive-engine = { path = "crates/engine" }
 openskydive-bridge = { path = "crates/bridge" }
-base64 = "0.22"
+base64 = "0.23"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tokio = "1"
